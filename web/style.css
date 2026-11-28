@@ -82,6 +82,29 @@ header p {
   color: var(--muted);
 }
 
+.repo {
+  margin-left: auto;
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.repo:hover {
+  text-decoration: underline;
+}
+
+/* Narrow, the link stays on the first line, beside the name, and the
+   tagline goes below both. */
+@media (max-width: 860px) {
+  .repo {
+    order: 1;
+  }
+
+  header p {
+    order: 2;
+    flex-basis: 100%;
+  }
+}
+
 main {
   flex: 1 0 auto;
   display: grid;
@@ -108,8 +131,14 @@ section {
 .source {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 20px;
   align-self: start;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 label,
@@ -184,9 +213,50 @@ input:focus-visible {
   pointer-events: none;
 }
 
-.hint {
-  margin: 0;
+/* Load sits under the editor because it loads what is typed there; picking
+   an example loads it directly. */
+.load {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.shortcut {
   color: var(--muted);
+  font-size: 0.85rem;
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .shortcut {
+    display: none;
+  }
+}
+
+.syntax {
+  padding-top: 16px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.syntax ul {
+  margin: 6px 0 0;
+  padding-left: 1.2em;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.syntax li + li {
+  margin-top: 4px;
+}
+
+.syntax a,
+.syntax a code {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.syntax a:hover {
+  text-decoration: underline;
 }
 
 code {
@@ -287,6 +357,16 @@ input[type="range"] {
 
 .canvas svg.dragging {
   cursor: grabbing;
+}
+
+.canvas-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 6px;
+  margin: 0;
+  color: var(--comment);
+  font-size: 0.8rem;
+  pointer-events: none;
 }
 
 .oversize {

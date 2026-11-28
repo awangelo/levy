@@ -11,26 +11,38 @@
     <header>
       <h1>levy</h1>
       <p>Lévy-optimal λ-reduction on Lambdascope nets.</p>
+      <a class="repo" href="https://github.com/awangelo/levy" target="_blank" rel="noopener">github.com/awangelo/levy</a>
     </header>
 
     <main>
       <section class="source" aria-label="Script">
-        <label for="examples">Example</label>
-        <select id="examples"></select>
-        <label for="script">Script</label>
-        <div class="editor">
-          <pre id="script-colors" aria-hidden="true"></pre>
-          <textarea id="script" spellcheck="false" autocomplete="off"></textarea>
+        <div class="field">
+          <label for="examples">Example</label>
+          <select id="examples"></select>
         </div>
-        <p class="hint">
-          <code>name = term</code> defines; the last bare term is the one reduced.
-          A statement continues onto the indented lines below it.
-          Write <code>\x. body</code> or <code>λx. body</code>; numbers are Church numerals.
-          Every name in <code>examples/prelude.lam</code>, like <code>fact</code> or <code>eq</code>, is already defined.
-          Scroll or pinch over the net to zoom, and drag to pan.
-        </p>
-        <button id="load" class="primary">Load</button>
-        <p id="problem" class="problem" role="alert" hidden></p>
+        <div class="field">
+          <label for="script">Script</label>
+          <div class="editor">
+            <pre id="script-colors" aria-hidden="true"></pre>
+            <textarea id="script" spellcheck="false" autocomplete="off"></textarea>
+          </div>
+          <div class="load">
+            <button id="load" class="primary" title="Reduce the script from the start (Ctrl+Enter)">Load</button>
+            <span class="shortcut">or Ctrl+Enter</span>
+          </div>
+          <p id="problem" class="problem" role="alert" hidden></p>
+        </div>
+        <div class="syntax">
+          <h2>Syntax</h2>
+          <ul>
+            <li><code>\x. body</code> or <code>λx. body</code> is an abstraction</li>
+            <li><code>name = term</code> defines a name</li>
+            <li>the last term that is not a definition is reduced</li>
+            <li>indented lines continue the statement above</li>
+            <li>numbers are Church numerals</li>
+            <li>the names in <a href="https://github.com/awangelo/levy/blob/master/examples/prelude.lam" target="_blank" rel="noopener"><code>examples/prelude.lam</code></a>, like <code>fact</code> and <code>eq</code>, are predefined</li>
+          </ul>
+        </div>
       </section>
 
       <section class="stage" aria-label="Reduction">
@@ -51,6 +63,7 @@
             <g id="nodes"></g>
           </svg>
           <p id="oversize" class="oversize" hidden></p>
+          <p class="canvas-hint">scroll or pinch to zoom, drag to pan</p>
         </div>
 
         <div class="readout">
