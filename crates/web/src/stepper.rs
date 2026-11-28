@@ -59,7 +59,8 @@ pub struct NodeView {
 }
 
 /// One wire of the picture, between port `a_port` of node `a` and port
-/// `b_port` of node `b`. Port 0 is the principal port.
+/// `b_port` of node `b`, the lower of the two ends first. Port 0 is the
+/// principal port.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WireView {
     pub a: u64,
@@ -99,7 +100,8 @@ pub struct Frame {
     pub stats: StatsView,
     /// How many nodes the net has, drawn or not.
     pub size: usize,
-    /// The picture. Empty if the net has more nodes than were asked for.
+    /// The picture, in the order of the identifiers. Empty if the net has
+    /// more nodes than were asked for.
     pub nodes: Vec<NodeView>,
     pub wires: Vec<WireView>,
     /// `None` if the net is in normal form, and also if its next
@@ -379,6 +381,32 @@ impl Stepper {
         } else {
             Diagram::default()
         };
+        // The places the net holds its nodes in depend on when garbage was
+        // collected, and the picture should not. So the nodes are listed by
+        // their identifiers, and each wire starts at its lower end.
+        let mut nodes: Vec<NodeView> = diagram
+            .placements
+            .iter()
+            .map(|placement| node_view(net, placement.node, placement.column, placement.row))
+            .collect();
+        nodes.sort_by_key(|node| node.id);
+        let mut wires: Vec<WireView> = diagram
+            .wires
+            .iter()
+            .map(|wire| {
+                let mut ends = wire.ends.map(|port| (id(net, port.node), port.slot));
+                ends.sort_unstable();
+                let [(a, a_port), (b, b_port)] = ends;
+                WireView {
+                    a,
+                    a_port,
+                    b,
+                    b_port,
+                    tree: wire.in_tree,
+                }
+            })
+            .collect();
+        wires.sort_by_key(|wire| (wire.a, wire.a_port, wire.b, wire.b_port));
         Frame {
             step: stats.interactions(),
             term,
@@ -388,25 +416,8 @@ impl Stepper {
                 collected: stats.collected,
             },
             size: net.len(),
-            nodes: diagram
-                .placements
-                .iter()
-                .map(|placement| node_view(net, placement.node, placement.column, placement.row))
-                .collect(),
-            wires: diagram
-                .wires
-                .iter()
-                .map(|wire| {
-                    let [a, b] = wire.ends;
-                    WireView {
-                        a: id(net, a.node),
-                        a_port: a.slot,
-                        b: id(net, b.node),
-                        b_port: b.slot,
-                        tree: wire.in_tree,
-                    }
-                })
-                .collect(),
+            nodes,
+            wires,
             next: self.current.next().map(|redex| NextView {
                 upper: id(net, redex.upper),
                 lower: id(net, redex.lower),
@@ -992,6 +1003,24 @@ mod tests {
             assert_eq!(frame.stats, expected, "step {}", frame.step);
             assert_eq!(batched.back(), !stats.is_empty());
         }
+    }
+
+    #[test]
+    fn the_picture_does_not_depend_on_how_a_step_was_reached() {
+        // Run as the page runs Next β and then Finish, in slices that
+        // double. Going back does the same interactions again in other
+        // stretches, so garbage is collected at other times and the net
+        // holds its nodes in other places.
+        let mut stepper = Stepper::load("fact 3").unwrap();
+        stepper.advance(u64::MAX, OnBeta::Stop).unwrap();
+        let mut slice = 64;
+        while stepper.advance(slice, OnBeta::Continue).unwrap().is_some() {
+            slice *= 2;
+        }
+        let end = stepper.frame(ALL);
+        assert!(stepper.back());
+        assert!(stepper.step().unwrap().is_some());
+        assert_eq!(stepper.frame(ALL), end);
     }
 
     #[test]
