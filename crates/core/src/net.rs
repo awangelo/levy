@@ -191,7 +191,11 @@ impl Net {
         self.root
     }
 
-    /// The number of nodes in the net.
+    /// The number of nodes in the net, the root included.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "the root is always there, so a net is never empty"
+    )]
     pub fn len(&self) -> usize {
         self.cells.len() - self.vacant.len()
     }
@@ -220,11 +224,6 @@ impl Net {
             self.cells.truncate(used);
             self.vacant.retain(|id| id.index() < used);
         }
-    }
-
-    /// Whether the net has no nodes. It never is: the root is always there.
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     /// The symbol for `name`, the same one every time.
