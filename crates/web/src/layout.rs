@@ -6,7 +6,7 @@
 //! which lead back to binders or into nodes that are shared, are left for the
 //! drawing to route as it likes.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use levy_core::gc;
 use levy_core::net::{Kind, Net, NodeId, Port, slot};
@@ -62,21 +62,27 @@ pub fn layout(net: &Net) -> Diagram {
             planner.place(id, entered, 0);
         }
     }
-    // Erasers hang beside the port they plug, moved further aside if the
-    // place is taken.
-    let mut taken: HashSet<(u32, u32)> = planner
-        .placed
-        .iter()
-        .flatten()
-        .map(|&(column, row)| (column.to_bits(), row))
+    // Erasers hang beside the port they plug, moved further aside while
+    // another node in their row is closer than half a column, which the page
+    // draws its nodes to leave room for (see SHAPES in web/app.js). No eraser
+    // is placed yet, so the nodes placed so far are the others.
+    let mut taken: HashMap<u32, Vec<f32>> = HashMap::new();
+    for &(column, row) in planner.placed.iter().flatten() {
+        taken.entry(row).or_default().push(column);
+    }
+    // The first to come takes a contested place, so they come in the order
+    // of the ports they plug, as the stepper names them. The order in which
+    // the net holds them depends on when garbage was collected, and the
+    // picture should not.
+    let mut erasers: Vec<(NodeId, Option<Port>)> = net
+        .nodes()
+        .filter(|&(_, kind)| kind == Kind::Eraser)
+        .map(|(id, _)| (id, net.try_peer(id.principal())))
         .collect();
-    for (id, kind) in net.nodes() {
-        if kind != Kind::Eraser {
-            continue;
-        }
-        let plugged = net
-            .try_peer(id.principal())
-            .and_then(|plugged| Some((plugged, planner.placed[plugged.node.index()]?)));
+    erasers.sort_by_key(|&(_, plugged)| plugged.map(|port| (net.serial(port.node), port.slot)));
+    for (id, plugged) in erasers {
+        let plugged =
+            plugged.and_then(|plugged| Some((plugged, planner.placed[plugged.node.index()]?)));
         let (mut column, row, aside) = match plugged {
             Some((plugged, (column, row))) => {
                 let (aside, below) = beside(net.kind(plugged.node), plugged.slot);
@@ -89,9 +95,11 @@ pub fn layout(net: &Net) -> Diagram {
             }
             None => (0.0, 0, 0.5),
         };
-        while !taken.insert((column.to_bits(), row)) {
+        let columns = taken.entry(row).or_default();
+        while columns.iter().any(|&other| (other - column).abs() < 0.5) {
             column += aside / 2.0;
         }
+        columns.push(column);
         planner.placed[id.index()] = Some((column, row));
     }
 
@@ -143,7 +151,8 @@ struct Planner<'a> {
     entered: Vec<[bool; 3]>,
     /// Column and row of each node placed so far, by node index.
     placed: Vec<Option<(f32, u32)>>,
-    /// The upper ends of the wires the placement followed.
+    /// The upper ends of the wires the placement followed, those that lead
+    /// to erasers included.
     tree: HashSet<Port>,
     next_column: f32,
 }
@@ -201,7 +210,8 @@ impl Planner<'_> {
     }
 
     /// Places `node`, come into by the port `entered`, and everything below
-    /// it that is not placed yet.
+    /// it that is not placed yet, but for erasers: [`layout`] hangs those
+    /// beside what they plug once everything else is placed.
     ///
     /// A net can be as deep as it is large, so the nodes whose subtrees are
     /// under way are kept in a list, not in recursive calls.
@@ -227,6 +237,12 @@ impl Planner<'_> {
                     continue;
                 }
                 self.tree.insert(exit);
+                // The wire is drawn as part of the tree, but the eraser is
+                // left for `layout` to hang beside the port: as a leaf it
+                // would take a column of its own.
+                if self.net.kind(entry.node) == Kind::Eraser {
+                    continue;
+                }
                 self.placed[entry.node.index()] = Some((0.0, row));
                 under_way.push(Visit {
                     node: entry.node,
@@ -318,6 +334,30 @@ mod tests {
             .collect()
     }
 
+    /// The pairs of nodes in one row that are closer than the layout keeps
+    /// them: nodes of the tree a column apart, erasers half a column from
+    /// any other node.
+    fn crowded(net: &Net, diagram: &Diagram) -> Vec<(Kind, Kind)> {
+        let mut pairs = Vec::new();
+        for (i, a) in diagram.placements.iter().enumerate() {
+            for b in &diagram.placements[i + 1..] {
+                if a.row != b.row {
+                    continue;
+                }
+                let kinds = (net.kind(a.node), net.kind(b.node));
+                let room = if kinds.0 == Kind::Eraser || kinds.1 == Kind::Eraser {
+                    0.5
+                } else {
+                    1.0
+                };
+                if (a.column - b.column).abs() < room {
+                    pairs.push(kinds);
+                }
+            }
+        }
+        pairs
+    }
+
     #[test]
     fn a_reduction_stays_one_tree_with_no_two_nodes_on_one_spot() {
         let two = r"(\f x. f (f x))";
@@ -336,14 +376,7 @@ mod tests {
                 let step = machine.stats().interactions();
                 assert_eq!(detached(net, &diagram), [], "{source}, step {step}");
                 assert_eq!(diagram.placements.len(), net.len(), "{source}, step {step}");
-                let mut spots: Vec<(u32, u32)> = diagram
-                    .placements
-                    .iter()
-                    .map(|placement| (placement.column.to_bits(), placement.row))
-                    .collect();
-                spots.sort_unstable();
-                spots.dedup();
-                assert_eq!(spots.len(), net.len(), "{source}, step {step}");
+                assert_eq!(crowded(net, &diagram), [], "{source}, step {step}");
                 if machine.step().unwrap().is_none() {
                     break;
                 }
@@ -367,8 +400,9 @@ mod tests {
     }
 
     #[test]
-    fn two_erasers_on_one_node_keep_apart() {
-        // An abstraction that nothing uses any more, plugged on both sides.
+    fn erasers_on_one_node_keep_apart() {
+        // An abstraction that nothing uses any more, plugged on all three
+        // ports.
         let mut net = Net::new();
         let name = net.intern("x");
         let lam = net.add(Kind::Lam { name });
@@ -377,15 +411,44 @@ mod tests {
         let (above, below) = (net.add(Kind::Eraser), net.add(Kind::Eraser));
         net.link(lam.principal(), above.principal());
         net.link(lam.port(slot::VAR), below.principal());
-        net.link(lam.port(slot::BODY), free.principal());
-        net.link(net.root().principal(), free.principal());
         let body = net.add(Kind::Eraser);
         net.link(lam.port(slot::BODY), body.principal());
         let diagram = layout(&net);
-        let spots = [above, below, body].map(|eraser| position(&diagram, eraser));
-        assert_ne!(spots[0], spots[1]);
-        assert_ne!(spots[0], spots[2]);
-        assert_ne!(spots[1], spots[2]);
+        assert_eq!(crowded(&net, &diagram), []);
+    }
+
+    #[test]
+    fn erasers_give_way_to_one_another() {
+        // Two abstractions side by side, the variable of the one on the left
+        // plugged and so the body of the one on the right. Both erasers would
+        // hang between the two, a row lower, so one of them gives way.
+        let mut net = Net::new();
+        let (x, y) = (net.intern("x"), net.intern("y"));
+        let app = net.add(Kind::App);
+        let left = net.add(Kind::Lam { name: x });
+        let right = net.add(Kind::Lam { name: y });
+        let body = net.add(Kind::Free { name: y });
+        net.link(net.root().principal(), app.port(slot::RESULT));
+        net.link(app.principal(), left.principal());
+        net.link(app.port(slot::ARG), right.principal());
+        net.link(left.port(slot::BODY), body.principal());
+        let erasers = [
+            left.port(slot::VAR),
+            right.port(slot::BODY),
+            right.port(slot::VAR),
+        ]
+        .map(|port| {
+            let eraser = net.add(Kind::Eraser);
+            net.link(port, eraser.principal());
+            eraser
+        });
+        let diagram = layout(&net);
+        assert_eq!(crowded(&net, &diagram), []);
+        let between = (0.5, 3);
+        assert_eq!(position(&diagram, left), (0.0, 2));
+        assert_eq!(position(&diagram, right), (1.0, 2));
+        let spots = [erasers[0], erasers[1]].map(|eraser| position(&diagram, eraser));
+        assert_eq!(spots.iter().filter(|&&spot| spot == between).count(), 1);
     }
 
     #[test]
@@ -395,5 +458,27 @@ mod tests {
         let eraser = net.peer(lam.port(slot::VAR)).node;
         let (column, row) = position(&diagram, lam);
         assert_eq!(position(&diagram, eraser), (column + 0.5, row + 1));
+    }
+
+    #[test]
+    fn erasers_take_no_column_of_their_own() {
+        // An application whose argument is gone stands right above its
+        // function. The eraser in place of the argument hangs beside the
+        // function, from a wire of the tree.
+        let mut net = Net::new();
+        let name = net.intern("f");
+        let (app, func, eraser) = (
+            net.add(Kind::App),
+            net.add(Kind::Free { name }),
+            net.add(Kind::Eraser),
+        );
+        net.link(net.root().principal(), app.port(slot::RESULT));
+        net.link(app.principal(), func.principal());
+        net.link(app.port(slot::ARG), eraser.principal());
+        let diagram = layout(&net);
+        assert_eq!(position(&diagram, app), (0.0, 1));
+        assert_eq!(position(&diagram, func), (0.0, 2));
+        assert_eq!(position(&diagram, eraser), (0.5, 2));
+        assert!(diagram.wires.iter().all(|wire| wire.in_tree));
     }
 }

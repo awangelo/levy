@@ -31,8 +31,11 @@ const OPERATIONS_PER_SNAPSHOT: usize = 32;
 /// How many bytes the kept states may take between them, as
 /// [`Machine::bytes`] counts them.
 const SNAPSHOT_BYTES: usize = 100 << 20;
-/// How many interactions before the state gone back to another state is
-/// kept, if none is nearer, so that going further back stays cheap.
+/// While the last state kept is more than twice this many interactions
+/// before the state gone back to, going back keeps another between the two,
+/// so that going further back stays cheap: halfway while that state fits in
+/// [`SNAPSHOT_BYTES`] beside those kept already, and otherwise this many
+/// interactions before the target.
 const NEARBY: u64 = 64;
 /// Identifiers of erasers start here, above the serial of any other node
 /// and still within what JavaScript counts exactly.
@@ -88,7 +91,8 @@ pub struct StatsView {
 pub struct Frame {
     /// Interactions fired so far.
     pub step: u64,
-    /// The term the net stands for.
+    /// The term the net stands for, a note in angle brackets if it is too
+    /// large to read back or to print, or empty if the net is malformed.
     pub term: String,
     pub stats: StatsView,
     /// How many nodes the net has, drawn or not.
@@ -125,6 +129,11 @@ pub struct Stepper {
     /// For each snapshot but the last, the operations that lead from it to
     /// the next.
     stretches: VecDeque<Vec<u64>>,
+    /// For each snapshot, whether going back kept it halfway to where it
+    /// went, only to make going further back cheap. Such states are kept
+    /// only where they fit, and are the first to be forgotten when the
+    /// snapshots take too much room.
+    halfway: VecDeque<bool>,
     /// The operations that lead from the last snapshot to the current state,
     /// each as the number of interactions it fired.
     since: Vec<u64>,
@@ -176,6 +185,7 @@ impl Stepper {
             initial: machine.clone(),
             current: machine,
             stretches: VecDeque::new(),
+            halfway: VecDeque::from([false]),
             since: Vec::new(),
             snapshot_bytes: SNAPSHOT_BYTES,
             failure: None,
@@ -220,24 +230,43 @@ impl Stepper {
         outcome
     }
 
-    /// Keeps the current state, and forgets the oldest ones if all of them
-    /// together have grown too large.
+    /// Keeps the current state.
     fn snapshot(&mut self) {
         let stretch = std::mem::take(&mut self.since);
-        self.keep(self.current.clone(), stretch);
+        self.keep(self.current.clone(), stretch, false);
     }
 
-    /// Keeps `state`, which `stretch` leads to from the last state kept.
-    fn keep(&mut self, state: Machine, stretch: Vec<u64>) {
+    /// Keeps `state`, which `stretch` leads to from the last state kept. If
+    /// the states kept have grown too large, forgets those kept halfway
+    /// first, the oldest first, and then the oldest of the others.
+    fn keep(&mut self, state: Machine, stretch: Vec<u64>, halfway: bool) {
         self.snapshots.push_back(state);
         self.stretches.push_back(stretch);
-        let mut bytes: usize = self.snapshots.iter().map(Machine::bytes).sum();
+        self.halfway.push_back(halfway);
+        let mut bytes = self.kept_bytes();
         while bytes > self.snapshot_bytes && self.snapshots.len() > 1 {
-            if let Some(oldest) = self.snapshots.pop_front() {
-                bytes -= oldest.bytes();
+            // The state just kept, the last, stays.
+            let index = (0..self.snapshots.len() - 1)
+                .find(|&index| self.halfway[index])
+                .unwrap_or(0);
+            if let Some(forgotten) = self.snapshots.remove(index) {
+                bytes -= forgotten.bytes();
             }
-            self.stretches.pop_front();
+            self.halfway.remove(index);
+            // What led to the state forgotten and what led on from it make
+            // one stretch, unless it was the first.
+            if let Some(on) = self.stretches.remove(index)
+                && index > 0
+            {
+                let before = std::mem::take(&mut self.stretches[index - 1]);
+                self.stretches[index - 1] = joined(before, on);
+            }
         }
+    }
+
+    /// The bytes the states kept take, as [`Machine::bytes`] counts them.
+    fn kept_bytes(&self) -> usize {
+        self.snapshots.iter().map(Machine::bytes).sum()
     }
 
     /// Whether there is an interaction to undo.
@@ -254,6 +283,7 @@ impl Stepper {
                 return false;
             };
             self.snapshots.pop_back();
+            self.halfway.pop_back();
             self.since = stretch;
         }
         // Undoing an interaction of an operation that fired several leaves
@@ -267,15 +297,33 @@ impl Stepper {
             .back()
             .expect("the oldest state is never forgotten")
             .clone();
-        // After a long run the last state kept can be thousands of
-        // interactions back. Doing them all again for every step backwards
-        // would be slow, so a state close to the target is kept on the way.
-        let total: u64 = self.since.iter().sum();
-        if total > 2 * NEARBY {
-            let (far, near) = split(&self.since, total - NEARBY);
+        // After a long run the last state kept can be most of the run back,
+        // as a state is kept every `OPERATIONS_PER_SNAPSHOT` operations,
+        // however many interactions those fire. Keeping states halfway to
+        // the target, then halfway again, makes the stretches between them
+        // shrink towards it, so that no later step back does again more
+        // than the stretch it goes into. One state near the target would
+        // only put off doing almost all of it again until the steps back
+        // pass that state. Halfway states should not cost the past they
+        // lead back to, though, so one is kept only if it fits beside the
+        // states kept already, and they are the first to go when room runs
+        // short. Once one does not fit, a state near the target is kept
+        // instead, as one would be without them.
+        let mut total: u64 = self.since.iter().sum();
+        while total > 2 * NEARBY {
+            let (far, near) = split(&self.since, total / 2);
             replay(&mut machine, &far);
-            self.keep(machine.clone(), far);
-            self.since = near;
+            if self.kept_bytes() + machine.bytes() <= self.snapshot_bytes {
+                self.keep(machine.clone(), far, true);
+                self.since = near;
+                total -= total / 2;
+            } else {
+                let (on, rest) = split(&near, total - total / 2 - NEARBY);
+                replay(&mut machine, &on);
+                self.keep(machine.clone(), joined(far, on), false);
+                self.since = rest;
+                break;
+            }
         }
         replay(&mut machine, &self.since);
         self.current = machine;
@@ -288,6 +336,7 @@ impl Stepper {
         self.current = self.initial.clone();
         self.snapshots = VecDeque::from([self.initial.clone()]);
         self.stretches.clear();
+        self.halfway = VecDeque::from([false]);
         self.since.clear();
         self.failure = None;
     }
@@ -377,6 +426,21 @@ fn replay(machine: &mut Machine, stretch: &[u64]) {
         }
         machine.collect();
     }
+}
+
+/// Joins two stretches that a cut made of one, joining the operation the cut
+/// fell in, so that a cut where no state is kept costs nothing when the
+/// stretch is done again. The operations come out larger, which `run` lets
+/// them be.
+fn joined(mut first: Vec<u64>, second: Vec<u64>) -> Vec<u64> {
+    let mut second = second.into_iter();
+    match (first.last_mut(), second.next()) {
+        (Some(last), Some(next)) => *last += next,
+        (None, Some(next)) => first.push(next),
+        (_, None) => {}
+    }
+    first.extend(second);
+    first
 }
 
 /// Cuts a stretch in two after `interactions` interactions, splitting the
@@ -624,6 +688,61 @@ mod tests {
     }
 
     #[test]
+    fn going_back_with_little_room_still_reaches_the_start() {
+        // Operations that grow, as Finish makes them, so that the only state
+        // kept on the way is the first one.
+        let run = || {
+            let mut stepper = Stepper::load("fact 3").unwrap();
+            let mut largest = stepper.current.bytes();
+            let mut batch = 3;
+            while stepper.advance(batch, false).unwrap().is_some() {
+                largest = largest.max(stepper.current.bytes());
+                batch = 2 * batch + 1;
+            }
+            (stepper, largest)
+        };
+        // With room for only a few states, those kept halfway on the way
+        // back must not push out the first.
+        for room in [2, 3, 4] {
+            let (mut stepper, largest) = run();
+            stepper.snapshot_bytes = room * largest;
+            let total = stepper.steps();
+            let mut undone = 0;
+            while stepper.back() {
+                undone += 1;
+            }
+            assert_eq!(undone, total, "room for {room} states");
+            assert_eq!(stepper.steps(), 0);
+        }
+    }
+
+    #[test]
+    fn stepping_back_with_little_room_does_not_pile_up_operations() {
+        // Room for the first state and one more: every stretch going back
+        // goes into keeps a state halfway, finds no room for the next, and
+        // keeps one near the target instead, which pushes the halfway one
+        // out. The cuts left behind must not each become an operation that
+        // every later step back does again, with a collection of its own.
+        let mut stepper = Stepper::load("fact 3").unwrap();
+        let mut largest = stepper.current.bytes();
+        let mut batch = 3;
+        while stepper.advance(batch, false).unwrap().is_some() {
+            largest = largest.max(stepper.current.bytes());
+            batch = 2 * batch + 1;
+        }
+        stepper.snapshot_bytes = 2 * largest;
+        let operations = |stepper: &Stepper| {
+            stepper.stretches.iter().map(Vec::len).sum::<usize>() + stepper.since.len()
+        };
+        let before = operations(&stepper);
+        while stepper.back() {
+            // One cut for each state kept, at most.
+            let bound = before + stepper.snapshots.len();
+            assert!(operations(&stepper) <= bound, "{}", stepper.steps());
+        }
+    }
+
+    #[test]
     fn reset_returns_to_the_start() {
         let mut stepper = Stepper::load(SCRIPT).unwrap();
         let start = stepper.frame(ALL);
@@ -661,15 +780,27 @@ mod tests {
                     .map(|node| node.kind)
                     .collect();
                 assert_eq!(top, ["root"], "step {}", frame.step);
-                // No two nodes are drawn on the same spot.
-                let mut spots: Vec<(u32, u32)> = frame
-                    .nodes
-                    .iter()
-                    .map(|node| (node.column.to_bits(), node.row))
-                    .collect();
-                spots.sort_unstable();
-                spots.dedup();
-                assert_eq!(spots.len(), ids.len(), "step {}", frame.step);
+                // No node is drawn over another: in a row, nodes of the tree
+                // are a column apart, and erasers half a column from the rest.
+                for (i, a) in frame.nodes.iter().enumerate() {
+                    for b in &frame.nodes[i + 1..] {
+                        let room = if a.kind == "eraser" || b.kind == "eraser" {
+                            0.5
+                        } else {
+                            1.0
+                        };
+                        assert!(
+                            a.row != b.row || (a.column - b.column).abs() >= room,
+                            "step {}: {} at {} and {} at {} in row {}",
+                            frame.step,
+                            a.kind,
+                            a.column,
+                            b.kind,
+                            b.column,
+                            a.row
+                        );
+                    }
+                }
                 if stepper.step().unwrap().is_none() {
                     break;
                 }
