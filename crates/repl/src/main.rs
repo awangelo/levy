@@ -19,11 +19,14 @@ Usage: levy [OPTIONS] [FILE]...
 Loads the given files, then reads statements from the prompt.
 
 Options:
-  -e, --eval TERM   evaluate TERM after loading the files, then exit
-  -h, --help        show this text
+  -e, --eval STATEMENT   run STATEMENT after loading the files, then exit
+  -h, --help             show this text
 
 With `-e`, or when standard input is not a terminal, nothing is asked: the
-statements are run and the exit status tells whether all of them worked.";
+statements are run and the exit status tells whether all of them worked.
+Each `-e` and each line of standard input is one statement or command, as at
+the prompt, so a script whose statements run over several lines is run as FILE
+or with `:load`.";
 
 /// The exit status of a run that Ctrl-C put an end to, as shells report it.
 const INTERRUPTED: u8 = 130;
@@ -43,10 +46,10 @@ fn options(arguments: impl IntoIterator<Item = String>) -> Result<Options, Strin
         match argument.as_str() {
             "-h" | "--help" => options.help = true,
             "-e" | "--eval" => {
-                let term = arguments
+                let statement = arguments
                     .next()
-                    .ok_or_else(|| format!("`{argument}` needs a term"))?;
-                options.eval.push(term);
+                    .ok_or_else(|| format!("`{argument}` needs a statement"))?;
+                options.eval.push(statement);
             }
             flag if flag.starts_with('-') => return Err(format!("unknown option `{flag}`")),
             _ => options.files.push(argument),
@@ -127,7 +130,7 @@ impl Runner {
     fn status(&self) -> ExitCode {
         if self.interrupt.load(Ordering::Relaxed) {
             ExitCode::from(INTERRUPTED)
-        } else if self.failed && !self.console.closed {
+        } else if self.failed {
             ExitCode::FAILURE
         } else {
             ExitCode::SUCCESS
@@ -136,7 +139,12 @@ impl Runner {
 }
 
 fn interact(runner: &mut Runner) -> rustyline::Result<()> {
-    println!("levy: optimal λ-reduction. `:help` lists the commands.");
+    // On a standard output that is gone, writing the prompt fails as well
+    // and ends the session with an error.
+    let _ = writeln!(
+        io::stdout().lock(),
+        "levy: optimal λ-reduction. `:help` lists the commands."
+    );
     let mut editor = DefaultEditor::new()?;
     loop {
         match editor.readline("λ> ") {
@@ -161,14 +169,19 @@ fn run(options: &Options) -> ExitCode {
     let mut runner = Runner::new();
     let asks = options.eval.is_empty() && io::stdin().is_terminal();
     for file in &options.files {
+        if asks {
+            // Ctrl-C stops the file it is pressed during, as it stops a
+            // `:load` at the prompt, and the files after it still load.
+            runner.interrupt.store(false, Ordering::Relaxed);
+        }
         let outcome = runner.load(file);
         if !asks && runner.is_over(outcome) {
             return runner.status();
         }
     }
     if !options.eval.is_empty() {
-        for term in &options.eval {
-            let outcome = runner.feed(term);
+        for statement in &options.eval {
+            let outcome = runner.feed(statement);
             if runner.is_over(outcome) {
                 break;
             }
@@ -209,7 +222,8 @@ fn main() -> ExitCode {
         }
     };
     if options.help {
-        println!("{USAGE}");
+        // Nothing can be done about a standard output that is gone.
+        let _ = writeln!(io::stdout().lock(), "{USAGE}");
         return ExitCode::SUCCESS;
     }
     run(&options)
@@ -233,7 +247,10 @@ mod tests {
 
     #[test]
     fn rejects_bad_options() {
-        assert!(parse(&["--eval"]).is_err());
+        assert_eq!(
+            parse(&["--eval"]),
+            Err("`--eval` needs a statement".to_owned())
+        );
         assert!(parse(&["--frobnicate"]).is_err());
         assert!(parse(&["--help"]).unwrap().help);
     }

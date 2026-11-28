@@ -8,13 +8,13 @@ use levy_core::parse::{MAX_NUMERAL, position};
 use levy_core::reference::{self, GaveUp};
 use levy_core::script::statements;
 use levy_core::term::Nodes;
-use levy_core::translate::translate;
 use levy_core::{Definitions, Halt, Machine, ParseError, Rule, ScriptError, Statement, Term};
 
 use crate::dot::to_dot;
 
-/// Work allowed per evaluation unless `:fuel` says otherwise, in steps of the
-/// machine's walk: a few seconds for ordinary terms.
+/// Units of fuel allowed per evaluation unless `:fuel` says otherwise, one
+/// for each node the machine's walk goes through: a few seconds for ordinary
+/// terms.
 const DEFAULT_FUEL: u64 = 100_000_000;
 /// Terms larger than this many nodes are summarized instead of printed.
 const PRINT_LIMIT: usize = 2_000;
@@ -132,6 +132,9 @@ impl Session {
             }
             "fuel" => self.set_fuel(argument, out),
             "load" => self.load_file(argument, out),
+            "compare" | "trace" | "dot" if argument.is_empty() => {
+                fail(out, &format!("usage: :{name} TERM"))
+            }
             "compare" => self.compare(&self.term(argument, out)?, out),
             "trace" => self.trace(&self.term(argument, out)?, out),
             "dot" => self.dot(&self.term(argument, out)?, out),
@@ -343,7 +346,7 @@ impl Session {
 
     fn set_fuel(&mut self, argument: &str, out: &mut dyn Output) -> Result<(), Failed> {
         if argument.is_empty() {
-            out.line(&format!("{} steps per evaluation", self.fuel));
+            out.line(&format!("{} units of fuel per evaluation", self.fuel));
             return Ok(());
         }
         match argument.replace('_', "").parse() {
@@ -362,16 +365,15 @@ impl Session {
     }
 
     fn dot(&self, term: &Term, out: &mut dyn Output) -> Result<(), Failed> {
-        self.admit(term, out)?;
-        let net = translate(term).or_else(|error| fail(out, &format!("error: {error}")))?;
-        out.line(to_dot(&net).trim_end());
+        let machine = self.machine(term, out)?;
+        out.line(to_dot(machine.net()).trim_end());
         Ok(())
     }
 
-    /// Refuses a term whose net would have more nodes than the fuel allows
-    /// steps. Definitions are expanded, so a line of a few words can stand
-    /// for a term too large to build, and building it comes before any fuel
-    /// is spent.
+    /// Refuses a term whose nodes outnumber the units of fuel. The term has
+    /// its definitions expanded, so a line of a few words can stand for a
+    /// term too large to build, and building it comes before any fuel is
+    /// spent.
     fn admit(&self, term: &Term, out: &mut dyn Output) -> Result<(), Failed> {
         let size = term.size();
         if u64::try_from(size).is_ok_and(|size| size <= self.fuel) {
@@ -379,7 +381,7 @@ impl Session {
         }
         let message = format!(
             "error: the term has {} with its definitions expanded, \
-             more than the limit of {} steps; raise it with `:fuel`",
+             more than the limit of {} units of fuel; raise it with `:fuel`",
             Nodes(size),
             self.fuel
         );
@@ -387,15 +389,10 @@ impl Session {
     }
 
     fn explain(&self, halt: Halt, machine: &Machine) -> String {
-        let stats = machine.stats();
-        let done = format!(
-            "{} interactions, {} β-steps",
-            stats.interactions(),
-            stats.beta
-        );
+        let done = steps(machine);
         match halt {
             Halt::OutOfFuel => format!(
-                "no normal form within {} steps ({done}); raise the limit with `:fuel`",
+                "no normal form within {} units of fuel ({done}); raise the limit with `:fuel`",
                 self.fuel
             ),
             Halt::Interrupted => format!("interrupted ({done})"),
@@ -416,7 +413,7 @@ fn result(normal: &Term, out: &mut dyn Output) {
 fn steps(machine: &Machine) -> String {
     let stats = machine.stats();
     format!(
-        "{} β-steps, {} bookkeeping steps",
+        "{} β-steps, {} bookkeeping interactions",
         stats.beta,
         stats.bookkeeping()
     )
@@ -574,10 +571,13 @@ mod tests {
     fn divergence_stops_at_the_fuel_limit() {
         let mut session = session();
         assert!(run(&mut session, ":fuel 1_000").is_empty());
-        assert_eq!(run(&mut session, ":fuel"), ["1000 steps per evaluation"]);
+        assert_eq!(
+            run(&mut session, ":fuel"),
+            ["1000 units of fuel per evaluation"]
+        );
         let lines = run(&mut session, r"(\x. x x) (\x. x x)");
         assert!(
-            lines[0].starts_with("no normal form within 1000 steps ("),
+            lines[0].starts_with("no normal form within 1000 units of fuel ("),
             "{lines:?}"
         );
         assert!(failed(&mut session, r"(\x. x x) (\x. x x)"));
@@ -644,14 +644,14 @@ mod tests {
         let mut session = session();
         assert!(run(&mut session, &format!(":fuel {needed}")).is_empty());
         let lines = run(&mut session, &format!(":trace {source}"));
-        assert_eq!(lines[1..], ["β a", "1 β-steps, 2 bookkeeping steps"]);
+        assert_eq!(lines[1..], ["β a", "1 β-steps, 2 bookkeeping interactions"]);
         // One unit less is not enough, and is not exceeded.
         let short = needed - 1;
         assert!(run(&mut session, &format!(":fuel {short}")).is_empty());
         let lines = run(&mut session, &format!(":trace {source}"));
         assert_eq!(lines[1], "β a");
         assert!(
-            lines[2].starts_with(&format!("no normal form within {short} steps")),
+            lines[2].starts_with(&format!("no normal form within {short} units of fuel")),
             "{lines:?}"
         );
         assert!(failed(&mut session, &format!(":trace {source}")));
@@ -696,8 +696,10 @@ mod tests {
         assert_eq!(lines.len(), 44, "{lines:?}");
         assert_eq!(lines[42], "β <a term too large to show>");
         assert!(
-            lines[43]
-                .starts_with("no normal form within 300000 steps (247 interactions, 42 β-steps)"),
+            lines[43].starts_with(
+                "no normal form within 300000 units of fuel \
+                 (42 β-steps, 205 bookkeeping interactions)"
+            ),
             "{lines:?}"
         );
         // The same term evaluated stops at the same limit.
@@ -730,7 +732,7 @@ mod tests {
                 lines,
                 [
                     "error: the term has 3298534883327 nodes with its definitions expanded, \
-                     more than the limit of 100000000 steps; raise it with `:fuel`"
+                     more than the limit of 100000000 units of fuel; raise it with `:fuel`"
                 ],
                 "{input}"
             );
@@ -779,6 +781,16 @@ mod tests {
             ["unknown command `:frobnicate`; try `:help`"]
         );
         assert!(failed(&mut session, ":frobnicate"));
+    }
+
+    #[test]
+    fn commands_given_no_term_say_how_to_use_them() {
+        let mut session = session();
+        for name in ["compare", "trace", "dot"] {
+            let input = format!(":{name} ");
+            assert_eq!(run(&mut session, &input), [format!("usage: :{name} TERM")]);
+            assert!(failed(&mut session, &input), "{input}");
+        }
     }
 
     #[test]
