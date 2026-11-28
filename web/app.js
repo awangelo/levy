@@ -6,7 +6,7 @@ const COLUMN = 54; // horizontal distance between neighbouring leaves
 const ROW = 50; // vertical distance between a node and its children
 const MARGIN = 32;
 const MAX_DRAWN = 700; // nets with more nodes are not drawn
-const SLICE = 12; // milliseconds a run works before it lets the page breathe
+const SLICE = 12; // milliseconds a run works before yielding to the browser
 
 // How each kind of node is drawn around its centre: a circle of radius `r`,
 // the path `d`, or for a free variable a pill `height` high and `width` wide,
@@ -426,7 +426,7 @@ function press(event) {
 function drag(event) {
   const last = pointers.get(event.pointerId);
   if (!last) return;
-  // A button let go outside the window never says so.
+  // A mouse button released outside the window sends no pointerup.
   if (event.pointerType === "mouse" && event.buttons === 0) return release(event);
   const here = { x: event.clientX, y: event.clientY };
   pointers.set(event.pointerId, here);
@@ -476,7 +476,7 @@ function readout() {
   const done = !frame.next || Boolean(frame.error);
   for (const button of [ui.step, ui.beta, ui.play, ui.finish]) button.disabled = done;
   ui.back.disabled = !frame.can_go_back;
-  // The start can always be gone back to, even when the steps cannot.
+  // Reset works even when Back cannot.
   ui.reset.disabled = frame.step === 0;
 }
 
@@ -488,7 +488,7 @@ function problem(message) {
 }
 
 // Loads the WebAssembly package. Every call gives a fresh instance with a
-// memory of its own, which is how the page gets over one that broke down.
+// memory of its own, which is how the page recovers from a trapped one.
 async function boot() {
   const again = restarts ? `?restart=${restarts}` : "";
   const module = await import(`./pkg/levy_web.js${again}`);
@@ -515,8 +515,8 @@ function idle() {
 }
 
 async function recover(error) {
-  // The session goes first: ending a run shows the frame of the one there
-  // is, and asking a broken one for it would bring the page back here.
+  // Drop the session before `stop`: it redraws the session's frame, and
+  // asking a trapped session for it would trap again and land back here.
   session = null;
   Session = null;
   frame = null;
@@ -633,11 +633,11 @@ function load() {
   if (!Session) return;
   const loaded = attempt(() => new Session(ui.script.value));
   if (loaded === FAILED) return;
-  // The old session goes only now that the new one is there.
+  // Free the old session only once the new one has loaded.
   try {
     session?.free();
   } catch {
-    // It is lost either way.
+    // Freeing a trapped session can throw; it is dropped anyway.
   }
   session = loaded;
   problem(null);
@@ -710,7 +710,7 @@ document.addEventListener("keydown", (event) => {
   const action = actions[key];
   if (!action) return;
   event.preventDefault();
-  // A key held down steps on and on, but toggles nothing.
+  // Key repeat steps, but does not toggle.
   if (event.repeat && !key.startsWith("Arrow")) return;
   action();
 });

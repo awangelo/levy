@@ -53,7 +53,7 @@ pub(crate) fn reachable(net: &Net) -> Vec<bool> {
 /// nodes removed, not counting erasers an earlier collection added.
 pub(crate) fn collect(net: &mut Net) -> usize {
     let reached = reachable(net);
-    // An eraser is no part of any reading: it lives as long as what it plugs.
+    // No walk visits an eraser: it lives as long as what it plugs.
     let keeps = |net: &Net, id: NodeId| match net.kind(id) {
         Kind::Eraser => net
             .try_peer(id.principal())

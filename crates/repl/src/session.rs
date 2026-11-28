@@ -715,8 +715,8 @@ mod tests {
     #[test]
     fn trace_stops_at_the_fuel_limit_when_the_result_is_too_large_to_read() {
         // Forty doublings: a net of a few hundred nodes for a term of 2^41.
-        // The interactions are soon over, and the walk to the end of such a
-        // term never is.
+        // The interactions end soon, but the walk to the end of the term
+        // does not.
         let mut session = session();
         assert!(run(&mut session, ":fuel 300_000").is_empty());
         let lines = run(&mut session, r":trace 40 (\x. f x x) a");

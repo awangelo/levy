@@ -120,9 +120,9 @@ pub struct Frame {
 /// What a run of interactions does once it has fired a beta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnBeta {
-    /// It fires on, as far as it is allowed.
+    /// It keeps firing, up to the interactions allowed.
     Continue,
-    /// It fires nothing more.
+    /// It stops after the beta.
     Stop,
 }
 
@@ -750,8 +750,7 @@ mod tests {
             .map(|checkpoint| checkpoint.machine.bytes())
             .sum();
         assert!(bytes <= 20_000, "{bytes}");
-        // What is left of the past can still be gone back through, down to
-        // the oldest state kept.
+        // Back still works, down to the oldest state kept.
         let mut undone = 0;
         while stepper.back() {
             undone += 1;
@@ -759,7 +758,6 @@ mod tests {
         }
         assert!(undone > 0 && undone < total, "{undone} of {total}");
         assert!(!stepper.frame(ALL).can_go_back);
-        // Starting over is always possible.
         stepper.reset();
         assert_eq!(stepper.steps(), 0);
     }
@@ -924,11 +922,9 @@ mod tests {
         assert_eq!(end.stats.beta, 42);
         assert_eq!(end.term, TOO_LARGE);
         assert_eq!(end.error, None);
-        // Nothing more fires, and asking again changes nothing.
         assert_eq!(stepper.step(), Ok(None));
         assert_eq!(stepper.advance(u64::MAX, OnBeta::Stop), Ok(None));
         assert_eq!(stepper.frame(ALL), end);
-        // The way back is open, and leads here again.
         assert!(stepper.back());
         let before = stepper.frame(ALL);
         assert_eq!(before.step, end.step - 1);

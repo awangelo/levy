@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(machine.stats().beta, 42);
         assert!(machine.next().is_none() && !machine.is_normal());
         assert!(machine.spent() <= calls * 10_000, "{}", machine.spent());
-        // The walk goes on from where it stopped, as far as it is let.
+        // The walk resumes where it stopped, as far as its fuel allows.
         let spent = machine.spent();
         assert_eq!(machine.advance(1, 500), Err(Halt::OutOfFuel));
         assert_eq!(machine.spent(), spent + 500);
@@ -598,7 +598,6 @@ mod tests {
             Err(Halt::Interrupted)
         );
         assert_eq!(machine.stats(), stats);
-        // Nothing is lost.
         let term = machine.normalize(10_000_000).unwrap();
         assert_eq!(term.as_church(), Some(65_536));
     }
@@ -640,7 +639,7 @@ mod tests {
         assert!(machine.is_normal());
         assert_eq!(machine.advance(u64::MAX, 0), Ok(None));
         assert_eq!(machine.stats(), stats);
-        // The result is still there for the asking, within the fuel given.
+        // The result can still be read, given enough fuel.
         assert_eq!(machine.normalize(10), Err(Halt::OutOfFuel));
         assert_eq!(machine.normalize(10_000_000), Ok(term));
         machine.collect();
