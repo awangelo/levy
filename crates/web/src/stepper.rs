@@ -414,35 +414,41 @@ impl Stepper {
 /// first beta among them if `on_beta` is [`OnBeta::Stop`]. Returns the rule
 /// fired last, if any fired.
 ///
-/// Each interaction has `SEARCH_FUEL` of its own. Where the machine stands
-/// after an interaction then depends on that interaction alone, not on how
-/// many were asked for at once, so going back can do them again in batches
-/// of any size.
+/// Each interaction is a call of its own, with `SEARCH_FUEL` to fire and to
+/// walk on to the pair after it. Where the machine stands after an
+/// interaction then depends on that interaction alone, not on how many were
+/// asked for at once, so going back can do them again in batches of any
+/// size.
 fn run(machine: &mut Machine, interactions: u64, on_beta: OnBeta) -> Result<Option<Rule>, Halt> {
-    // With no pair in front there is nothing to fire: the net is in normal
-    // form, or the pair that comes next is out of reach. Looking further
-    // would move the machine without a step to go back over.
-    if machine.next().is_none() {
-        return Ok(None);
+    let mut last = None;
+    for _ in 0..interactions {
+        // With no pair in front there is nothing to fire: the net is in
+        // normal form, or the pair that comes next is out of reach. Looking
+        // further would move the machine without a step to go back over.
+        if machine.next().is_none() {
+            break;
+        }
+        let Some(rule) = machine.advance(1, OnBeta::Continue, SEARCH_FUEL)? else {
+            break;
+        };
+        last = Some(rule);
+        if rule == Rule::Beta && on_beta == OnBeta::Stop {
+            break;
+        }
     }
-    machine.advance(interactions, on_beta, SEARCH_FUEL)
+    Ok(last)
 }
 
 /// Does again the operations of `stretch`, each with the collection that
 /// followed it.
 fn replay(machine: &mut Machine, stretch: &[u64]) -> Result<(), Halt> {
     for &interactions in stretch {
-        let mut left = interactions;
-        while left > 0 {
-            let before = machine.stats().interactions();
-            run(machine, left, OnBeta::Continue)?;
-            let fired = machine.stats().interactions() - before;
-            if fired == 0 {
-                return Err(Halt::Malformed(
-                    "the history contains an interaction that cannot be replayed",
-                ));
-            }
-            left -= fired;
+        let before = machine.stats().interactions();
+        run(machine, interactions, OnBeta::Continue)?;
+        if machine.stats().interactions() - before != interactions {
+            return Err(Halt::Malformed(
+                "the history contains an interaction that cannot be replayed",
+            ));
         }
         machine.collect();
     }
