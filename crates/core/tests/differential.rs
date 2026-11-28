@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use levy_core::machine::readback;
 use levy_core::net::Kind;
 use levy_core::translate::translate;
-use levy_core::{Definitions, Halt, Machine, Rule, Term, reference};
+use levy_core::{Definitions, Halt, Machine, OnBeta, Rule, Term, reference};
 
 /// Budget of the reference reducer, in beta-steps plus the nodes its
 /// substitutions go through or copy.
@@ -199,7 +199,11 @@ const READ_FUEL: u64 = 100_000;
 fn check_steps(term: &Term, normal: Option<&Term>, seen: &mut BTreeMap<String, u64>) {
     let mut machine = Machine::new(term).expect("the term has no unbound index");
     // Up to the first pair, so that it can be announced.
-    assert_eq!(machine.advance(0, false, u64::MAX), Ok(None), "{term}");
+    assert_eq!(
+        machine.advance(0, OnBeta::Continue, u64::MAX),
+        Ok(None),
+        "{term}"
+    );
     let mut current = term.clone();
     for _ in 0..INTERACTIONS_CHECKED {
         let Some(expected) = variant(&machine) else {
@@ -490,7 +494,11 @@ fn how_a_reduction_is_driven_makes_no_difference() {
                 0 => u64::MAX,
                 _ => 1 + random.below(120) as u64,
             };
-            match batched.advance(batch.min(left), random.below(3) == 0, fuel) {
+            let on_beta = match random.below(3) {
+                0 => OnBeta::Stop,
+                _ => OnBeta::Continue,
+            };
+            match batched.advance(batch.min(left), on_beta, fuel) {
                 Ok(fired) => assert!(fired.is_some(), "{term}"),
                 Err(halt) => assert_eq!(halt, Halt::OutOfFuel, "{term}"),
             }

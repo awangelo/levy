@@ -7,6 +7,7 @@
 mod layout;
 pub mod stepper;
 
+use levy_core::OnBeta;
 use wasm_bindgen::prelude::*;
 
 use stepper::Stepper;
@@ -37,9 +38,14 @@ impl Session {
     /// fired last, or nothing if none fired: the net is in normal form, or
     /// its next interaction is out of reach, and the frame says which.
     pub fn run(&mut self, interactions: u32, until_beta: bool) -> Result<Option<String>, JsError> {
+        let on_beta = if until_beta {
+            OnBeta::Stop
+        } else {
+            OnBeta::Continue
+        };
         let fired = self
             .stepper
-            .advance(u64::from(interactions), until_beta)
+            .advance(u64::from(interactions), on_beta)
             .map_err(|halt| JsError::new(&halt.to_string()))?;
         Ok(fired.map(|rule| rule.name().to_owned()))
     }

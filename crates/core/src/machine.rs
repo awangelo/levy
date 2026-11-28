@@ -101,6 +101,15 @@ pub struct Redex {
     pub rule: Rule,
 }
 
+/// What a call that fires interactions does once it has fired a beta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnBeta {
+    /// It fires on, as far as it is allowed.
+    Continue,
+    /// It fires nothing more.
+    Stop,
+}
+
 /// The net is collected once it has grown by this factor since last time.
 const GROWTH_BEFORE_COLLECTION: usize = 4;
 /// Nets smaller than this are not worth collecting.
@@ -208,7 +217,7 @@ impl Machine {
             // There is nothing left to rewrite, only the result to read.
             return walk::read(&self.net, fuel, interrupted);
         }
-        let (outcome, _) = self.reduce(u64::MAX, false, fuel, None, interrupted);
+        let (outcome, _) = self.reduce(u64::MAX, OnBeta::Continue, fuel, None, interrupted);
         outcome.map_err(Stop::halt)
     }
 
@@ -219,13 +228,13 @@ impl Machine {
     /// be as long as the term the net stands for is large. Use
     /// [`advance`](Machine::advance) to bound it.
     pub fn step(&mut self) -> Result<Option<Rule>, Halt> {
-        self.advance(1, false, u64::MAX)
+        self.advance(1, OnBeta::Continue, u64::MAX)
     }
 
-    /// Fires up to `interactions` interactions, and with `until_beta` stops
-    /// after the first beta among them. Reports the rule fired last, or
-    /// `None` if none fired: the net was in normal form already, or no
-    /// interaction was allowed.
+    /// Fires up to `interactions` interactions, none after the first beta
+    /// among them if `on_beta` is [`OnBeta::Stop`]. Reports the rule fired
+    /// last, or `None` if none fired: the net was in normal form already, or
+    /// no interaction was allowed.
     ///
     /// After an interaction the walk goes on to the pair that comes next and
     /// stops in front of it, so stepping costs no more than running, and
@@ -245,10 +254,10 @@ impl Machine {
     pub fn advance(
         &mut self,
         interactions: u64,
-        until_beta: bool,
+        on_beta: OnBeta,
         fuel_per_interaction: u64,
     ) -> Result<Option<Rule>, Halt> {
-        self.advance_unless(interactions, until_beta, fuel_per_interaction, &|| false)
+        self.advance_unless(interactions, on_beta, fuel_per_interaction, &|| false)
     }
 
     /// Like [`advance`](Machine::advance), but asks `interrupted` every
@@ -258,7 +267,7 @@ impl Machine {
     pub fn advance_unless(
         &mut self,
         interactions: u64,
-        until_beta: bool,
+        on_beta: OnBeta,
         fuel_per_interaction: u64,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Option<Rule>, Halt> {
@@ -271,7 +280,7 @@ impl Machine {
         let refill = Some(fuel_per_interaction.saturating_sub(1));
         match self.reduce(
             interactions,
-            until_beta,
+            on_beta,
             fuel_per_interaction,
             refill,
             interrupted,
@@ -292,7 +301,7 @@ impl Machine {
     fn reduce(
         &mut self,
         interactions: u64,
-        until_beta: bool,
+        on_beta: OnBeta,
         fuel: u64,
         refill: Option<u64>,
         interrupted: &dyn Fn() -> bool,
@@ -304,7 +313,7 @@ impl Machine {
         let mut reduce = Reduce {
             machine: self,
             interactions,
-            until_beta,
+            on_beta,
             last: None,
         };
         let mut walker = Walker::new(&mut reduce, state, fuel, refill, interrupted);
@@ -389,8 +398,8 @@ struct Reduce<'a> {
     machine: &'a mut Machine,
     /// How many more interactions may fire.
     interactions: u64,
-    /// Whether to fire nothing more once a beta has fired.
-    until_beta: bool,
+    /// What to do once a beta has fired.
+    on_beta: OnBeta,
     last: Option<Rule>,
 }
 
@@ -411,7 +420,7 @@ impl Policy for Reduce<'_> {
         rules::rewrite(net, rule, upper, lower);
         self.machine.stats.record(rule);
         self.last = Some(rule);
-        if self.until_beta && rule == Rule::Beta {
+        if rule == Rule::Beta && self.on_beta == OnBeta::Stop {
             self.interactions = 0;
         }
         // Everything the walk holds on to is reachable from the root, so
@@ -577,7 +586,7 @@ mod tests {
         let expected = direct.normalize(1_000_000).unwrap();
         let mut stepped = machine(source);
         let mut betas = 0;
-        while let Some(rule) = stepped.advance(u64::MAX, true, u64::MAX).unwrap() {
+        while let Some(rule) = stepped.advance(u64::MAX, OnBeta::Stop, u64::MAX).unwrap() {
             // Only the last stretch, to the normal form, may end without one.
             if rule == Rule::Beta {
                 betas += 1;
@@ -588,7 +597,12 @@ mod tests {
         assert_eq!(stepped.readback(), Ok(expected));
         // A limit on the interactions is kept as well.
         let mut limited = machine(source);
-        assert!(limited.advance(3, false, u64::MAX).unwrap().is_some());
+        assert!(
+            limited
+                .advance(3, OnBeta::Continue, u64::MAX)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(limited.stats().interactions(), 3);
     }
 
@@ -601,7 +615,7 @@ mod tests {
         let mut calls = 0;
         let halt = loop {
             calls += 1;
-            match machine.advance(1, false, 10_000) {
+            match machine.advance(1, OnBeta::Continue, 10_000) {
                 Ok(Some(_)) => assert_eq!(machine.stats().interactions(), calls),
                 other => break other,
             }
@@ -613,7 +627,10 @@ mod tests {
         assert!(machine.spent() <= calls * 10_000, "{}", machine.spent());
         // The walk goes on from where it stopped, as far as it is let.
         let spent = machine.spent();
-        assert_eq!(machine.advance(1, false, 500), Err(Halt::OutOfFuel));
+        assert_eq!(
+            machine.advance(1, OnBeta::Continue, 500),
+            Err(Halt::OutOfFuel)
+        );
         assert_eq!(machine.spent(), spent + 500);
         assert_eq!(machine.net().check(), Ok(()));
     }
@@ -647,7 +664,7 @@ mod tests {
             let mut single = machine(source);
             let mut batched = machine(source);
             for batch in [1, 2, 3, 5, 8, 13, 400, 100_000, 7] {
-                let fired = batched.advance(batch, false, fuel);
+                let fired = batched.advance(batch, OnBeta::Continue, fuel);
                 let mut singly = || {
                     let (mut last, mut exhausted) = (None, false);
                     for done in 0..batch {
@@ -662,7 +679,7 @@ mod tests {
                             break;
                         }
                         let before = single.spent();
-                        match single.advance(1, false, fuel)? {
+                        match single.advance(1, OnBeta::Continue, fuel)? {
                             Some(rule) => last = Some(rule),
                             None => break,
                         }
@@ -694,7 +711,11 @@ mod tests {
             let fuel = direct.spent();
             loop {
                 let left = fuel - budgeted.spent();
-                if budgeted.advance(1, false, left).unwrap().is_none() {
+                if budgeted
+                    .advance(1, OnBeta::Continue, left)
+                    .unwrap()
+                    .is_none()
+                {
                     break;
                 }
             }
@@ -712,7 +733,8 @@ mod tests {
         let mut machine = machine(r"(\x. x x) (\x. x x)");
         let fuel = 10 * crate::INTERRUPT_CHECK - 1;
         let interrupted = || true;
-        let (outcome, _) = machine.reduce(100_000, false, fuel, Some(fuel), &interrupted);
+        let (outcome, _) =
+            machine.reduce(100_000, OnBeta::Continue, fuel, Some(fuel), &interrupted);
         assert_eq!(outcome, Err(Stop::Halt(Halt::Interrupted)));
         assert!(machine.stats().interactions() < crate::INTERRUPT_CHECK);
         assert_eq!(machine.net().check(), Ok(()));
@@ -728,13 +750,13 @@ mod tests {
             asked.set(asked.get() + 1);
             asked.get() > 1
         };
-        let fired = machine.advance_unless(u64::MAX, false, u64::MAX, &late);
+        let fired = machine.advance_unless(u64::MAX, OnBeta::Continue, u64::MAX, &late);
         assert!(fired.unwrap().is_some());
         assert_eq!(asked.get(), 2);
         let stats = machine.stats();
         // The next call stops before it fires anything.
         assert_eq!(
-            machine.advance_unless(1, false, u64::MAX, &|| true),
+            machine.advance_unless(1, OnBeta::Continue, u64::MAX, &|| true),
             Err(Halt::Interrupted)
         );
         assert_eq!(machine.stats(), stats);
@@ -752,7 +774,7 @@ mod tests {
         let mut starved = machine(source);
         let (mut fired, mut short) = (0, 0);
         loop {
-            match starved.advance(1, false, 2) {
+            match starved.advance(1, OnBeta::Continue, 2) {
                 Ok(Some(_)) => {
                     fired += 1;
                     short += u64::from(starved.next().is_none() && !starved.is_normal());
@@ -778,7 +800,7 @@ mod tests {
             assert_eq!(machine.next(), None);
         }
         assert!(machine.is_normal());
-        assert_eq!(machine.advance(u64::MAX, true, 0), Ok(None));
+        assert_eq!(machine.advance(u64::MAX, OnBeta::Stop, 0), Ok(None));
         assert_eq!(machine.stats(), stats);
         // The result is still there for the asking, within the fuel given.
         assert_eq!(machine.normalize(10), Err(Halt::OutOfFuel));
@@ -800,7 +822,7 @@ mod tests {
         // No walk has looked for the first pair yet. One that may fire
         // nothing goes up to it.
         assert!(machine.next().is_none() && !machine.is_normal());
-        assert_eq!(machine.advance(0, false, u64::MAX), Ok(None));
+        assert_eq!(machine.advance(0, OnBeta::Continue, u64::MAX), Ok(None));
         assert_eq!(machine.stats().interactions(), 0);
         let redex = machine.next().expect("the term has a redex");
         assert_eq!(redex.rule, Rule::Beta);

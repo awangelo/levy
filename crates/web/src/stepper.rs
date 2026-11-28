@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use levy_core::net::{Kind, Net, NodeId};
 use levy_core::term::Nodes;
-use levy_core::{Definitions, Halt, Machine, Rule};
+use levy_core::{Definitions, Halt, Machine, OnBeta, Rule};
 use serde::Serialize;
 
 use crate::layout::{Diagram, layout};
@@ -194,7 +194,7 @@ impl Stepper {
         // Every state the stepper keeps stands in front of the pair it
         // rewrites next, and so must the first. If that pair is out of
         // reach, there is nothing to step through.
-        match machine.advance(0, false, SEARCH_FUEL) {
+        match machine.advance(0, OnBeta::Continue, SEARCH_FUEL) {
             Ok(_) | Err(Halt::OutOfFuel) => {}
             Err(halt) => return Err(halt.to_string()),
         }
@@ -218,21 +218,21 @@ impl Stepper {
     /// Returns its rule, or `None` if none fired: see
     /// [`advance`](Stepper::advance).
     pub fn step(&mut self) -> Result<Option<Rule>, Halt> {
-        self.advance(1, false)
+        self.advance(1, OnBeta::Continue)
     }
 
-    /// Fires up to `interactions` interactions as one operation, stopping
-    /// after the first beta among them if `until_beta`, and collects the
-    /// garbage they leave. Returns the rule fired last, or `None` if none
-    /// fired: the net is in normal form, or its next interaction is out of
-    /// reach. Once the net is found malformed, says so again on every call
-    /// until the reduction goes back.
-    pub fn advance(&mut self, interactions: u64, until_beta: bool) -> Result<Option<Rule>, Halt> {
+    /// Fires up to `interactions` interactions as one operation, none after
+    /// the first beta among them if `on_beta` is [`OnBeta::Stop`], and
+    /// collects the garbage they leave. Returns the rule fired last, or
+    /// `None` if none fired: the net is in normal form, or its next
+    /// interaction is out of reach. Once the net is found malformed, says so
+    /// again on every call until the reduction goes back.
+    pub fn advance(&mut self, interactions: u64, on_beta: OnBeta) -> Result<Option<Rule>, Halt> {
         if let Some(halt) = self.failure {
             return Err(halt);
         }
         let before = self.steps();
-        let outcome = run(&mut self.current, interactions, until_beta);
+        let outcome = run(&mut self.current, interactions, on_beta);
         let fired = self.steps() - before;
         if fired > 0 {
             self.current.collect();
@@ -411,22 +411,22 @@ impl Stepper {
     }
 }
 
-/// Fires up to `interactions` interactions of `machine`, stopping after the
-/// first beta among them if `until_beta`. Returns the rule fired last, if
-/// any fired.
+/// Fires up to `interactions` interactions of `machine`, none after the
+/// first beta among them if `on_beta` is [`OnBeta::Stop`]. Returns the rule
+/// fired last, if any fired.
 ///
 /// Each interaction has `SEARCH_FUEL` of its own. Where the machine stands
 /// after an interaction then depends on that interaction alone, not on how
 /// many were asked for at once, so going back can do them again in batches
 /// of any size.
-fn run(machine: &mut Machine, interactions: u64, until_beta: bool) -> Result<Option<Rule>, Halt> {
+fn run(machine: &mut Machine, interactions: u64, on_beta: OnBeta) -> Result<Option<Rule>, Halt> {
     // With no pair in front there is nothing to fire: the net is in normal
     // form, or the pair that comes next is out of reach. Looking further
     // would move the machine without a step to go back over.
     if machine.next().is_none() {
         return Ok(None);
     }
-    machine.advance(interactions, until_beta, SEARCH_FUEL)
+    machine.advance(interactions, on_beta, SEARCH_FUEL)
 }
 
 /// Does again the operations of `stretch`, each with the collection that
@@ -436,7 +436,7 @@ fn replay(machine: &mut Machine, stretch: &[u64]) -> Result<(), Halt> {
         let mut left = interactions;
         while left > 0 {
             let before = machine.stats().interactions();
-            run(machine, left, false)?;
+            run(machine, left, OnBeta::Continue)?;
             let fired = machine.stats().interactions() - before;
             if fired == 0 {
                 return Err(Halt::Malformed(
@@ -613,7 +613,10 @@ mod tests {
         for _ in 1..OPERATIONS_PER_SNAPSHOT {
             stepper.step().unwrap().unwrap();
         }
-        stepper.advance(u64::MAX, false).unwrap().unwrap();
+        stepper
+            .advance(u64::MAX, OnBeta::Continue)
+            .unwrap()
+            .unwrap();
         assert_eq!(stepper.snapshots.len(), 2);
         assert!(stepper.since.is_empty());
         let mut before = stepper.frame(ALL);
@@ -658,13 +661,13 @@ mod tests {
         let script = EXPONENT;
         let mut stepper = Stepper::load(script).unwrap();
         assert_eq!(
-            stepper.advance(10, false).unwrap(),
+            stepper.advance(10, OnBeta::Continue).unwrap(),
             stepper_rule_at(script, 10)
         );
         assert_eq!(stepper.steps(), 10);
         // To the end in batches that stop at each beta.
         let mut betas = stepper.frame(ALL).stats.beta;
-        while let Some(rule) = stepper.advance(u64::MAX, true).unwrap() {
+        while let Some(rule) = stepper.advance(u64::MAX, OnBeta::Stop).unwrap() {
             betas += u64::from(rule == Rule::Beta);
         }
         let end = stepper.frame(ALL);
@@ -747,7 +750,7 @@ mod tests {
             let mut stepper = Stepper::load("fact 3").unwrap();
             let mut largest = stepper.current.bytes();
             let mut batch = 3;
-            while stepper.advance(batch, false).unwrap().is_some() {
+            while stepper.advance(batch, OnBeta::Continue).unwrap().is_some() {
                 largest = largest.max(stepper.current.bytes());
                 batch = 2 * batch + 1;
             }
@@ -778,7 +781,7 @@ mod tests {
         let mut stepper = Stepper::load("fact 3").unwrap();
         let mut largest = stepper.current.bytes();
         let mut batch = 3;
-        while stepper.advance(batch, false).unwrap().is_some() {
+        while stepper.advance(batch, OnBeta::Continue).unwrap().is_some() {
             largest = largest.max(stepper.current.bytes());
             batch = 2 * batch + 1;
         }
@@ -871,7 +874,7 @@ mod tests {
         // for grows to a hundred thousand nodes.
         let mut stepper = Stepper::load("2 2 2 2").unwrap();
         let mut too_large = 0;
-        while stepper.advance(200, false).unwrap().is_some() {
+        while stepper.advance(200, OnBeta::Continue).unwrap().is_some() {
             too_large += usize::from(stepper.frame(ALL).term == TOO_LARGE);
         }
         assert!(too_large > 0);
@@ -889,7 +892,11 @@ mod tests {
         // After the last interaction only reading all of it would tell that
         // it was the last.
         let mut stepper = Stepper::load("40 (\\x. f x x) a").unwrap();
-        while stepper.advance(1 << 20, false).unwrap().is_some() {}
+        while stepper
+            .advance(1 << 20, OnBeta::Continue)
+            .unwrap()
+            .is_some()
+        {}
         let end = stepper.frame(ALL);
         assert_eq!((end.next.as_ref(), end.normal), (None, false));
         assert_eq!(end.stats.beta, 42);
@@ -897,7 +904,7 @@ mod tests {
         assert_eq!(end.error, None);
         // Nothing more fires, and asking again changes nothing.
         assert_eq!(stepper.step(), Ok(None));
-        assert_eq!(stepper.advance(u64::MAX, true), Ok(None));
+        assert_eq!(stepper.advance(u64::MAX, OnBeta::Stop), Ok(None));
         assert_eq!(stepper.frame(ALL), end);
         // The way back is open, and leads here again.
         assert!(stepper.back());
@@ -961,7 +968,11 @@ mod tests {
         }
         assert!(stats.last().unwrap().collected > 100);
         let mut batched = Stepper::load(script).unwrap();
-        while batched.advance(1 << 20, false).unwrap().is_some() {}
+        while batched
+            .advance(1 << 20, OnBeta::Continue)
+            .unwrap()
+            .is_some()
+        {}
         while let Some(expected) = stats.pop() {
             let frame = batched.frame(0);
             assert_eq!(frame.stats, expected, "step {}", frame.step);
