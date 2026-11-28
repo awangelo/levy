@@ -7,7 +7,6 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
 
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -28,9 +27,6 @@ statements are run and the exit status tells whether all of them worked.
 Each `-e` and each line of standard input is one statement or command, as at
 the prompt, so a script whose statements run over several lines is run as FILE
 or with `:load`.";
-
-/// The exit status of a run that Ctrl-C put an end to, as shells report it.
-const INTERRUPTED: u8 = 130;
 
 /// What the command line asks for.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -100,14 +96,9 @@ impl Output for Console {
 struct Runner {
     session: Session,
     console: Console,
-    /// Set by Ctrl-C while an evaluation runs.
+    /// Set by Ctrl-C at the prompt while an evaluation runs.
     interrupt: Arc<AtomicBool>,
     failed: bool,
-}
-
-enum PipedInput {
-    Line(io::Result<String>),
-    End,
 }
 
 /// Where a run takes its statements from, which also decides what its exit
@@ -118,13 +109,11 @@ enum Mode {
     /// written.
     Prompt,
     /// The `-e` options give them. The exit status says whether all of them
-    /// worked, and is 130 if Ctrl-C cut the run short.
+    /// worked.
     Eval,
     /// Standard input, which is not a terminal, gives one per line, and the
-    /// exit status is as for `-e`. A pipe can stay open indefinitely, even
-    /// halfway through a line, so the lines come through this channel, which
-    /// the interrupt handler can wake as well.
-    Piped(SyncSender<PipedInput>, Receiver<PipedInput>),
+    /// exit status is as for `-e`.
+    Piped,
 }
 
 impl Mode {
@@ -135,24 +124,23 @@ impl Mode {
         } else if io::stdin().is_terminal() {
             Mode::Prompt
         } else {
-            let (send, receive) = mpsc::sync_channel(1);
-            Mode::Piped(send, receive)
+            Mode::Piped
         }
     }
 }
 
 impl Runner {
-    fn new(wake_stdin: Option<SyncSender<PipedInput>>) -> Runner {
+    fn new(mode: &Mode) -> Runner {
         let interrupt = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&interrupt);
-        if let Err(error) = ctrlc::set_handler(move || {
-            flag.store(true, Ordering::Relaxed);
-            if let Some(send) = &wake_stdin {
-                // A queued line already wakes the reader, which checks the flag.
-                let _ = send.try_send(PipedInput::End);
+        // At the prompt, Ctrl-C stops the evaluation under way and the
+        // session goes on. A run that asks nothing is left to end as any
+        // other command does, killed by the signal: a shell that sees a
+        // command end that way stops the script it runs as well.
+        if let Mode::Prompt = mode {
+            let flag = Arc::clone(&interrupt);
+            if let Err(error) = ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed)) {
+                eprintln!("levy: cannot install Ctrl-C handler: {error}");
             }
-        }) {
-            eprintln!("levy: cannot install Ctrl-C handler: {error}");
         }
         Runner {
             session: Session::new(Arc::clone(&interrupt)),
@@ -179,20 +167,14 @@ impl Runner {
 
     /// Whether a run that asks nothing should end here.
     fn is_over(&self, outcome: Outcome) -> bool {
-        outcome.quit || self.console.is_closed() || self.interrupt.load(Ordering::Relaxed)
+        outcome.quit || self.console.is_closed()
     }
 
     /// The exit status of a run in `mode`.
     fn status(&self, mode: &Mode) -> ExitCode {
-        if let Mode::Prompt = mode {
-            return self.console.status();
-        }
-        if self.interrupt.load(Ordering::Relaxed) {
-            ExitCode::from(INTERRUPTED)
-        } else if self.failed {
-            ExitCode::FAILURE
-        } else {
-            self.console.status()
+        match mode {
+            Mode::Eval | Mode::Piped if self.failed => ExitCode::FAILURE,
+            _ => self.console.status(),
         }
     }
 }
@@ -225,25 +207,9 @@ fn interact(runner: &mut Runner) -> rustyline::Result<()> {
 }
 
 /// Runs the lines of standard input, one statement or command each, until
-/// it ends, a line asks to quit, or Ctrl-C. The lines come through the
-/// channel that `send` and `input` are the ends of.
-fn read_piped(
-    runner: &mut Runner,
-    send: SyncSender<PipedInput>,
-    input: &Receiver<PipedInput>,
-) -> io::Result<()> {
-    std::thread::spawn(move || {
-        for line in io::stdin().lock().lines() {
-            if send.send(PipedInput::Line(line)).is_err() {
-                return;
-            }
-        }
-        let _ = send.send(PipedInput::End);
-    });
-    while let Ok(PipedInput::Line(line)) = input.recv() {
-        if runner.interrupt.load(Ordering::Relaxed) {
-            break;
-        }
+/// it ends or a line asks to quit.
+fn read_piped(runner: &mut Runner) -> io::Result<()> {
+    for line in io::stdin().lock().lines() {
         let outcome = runner.feed(&line?);
         if runner.is_over(outcome) {
             break;
@@ -254,11 +220,7 @@ fn read_piped(
 
 fn run(options: &Options) -> ExitCode {
     let mode = Mode::of(options);
-    let wake_stdin = match &mode {
-        Mode::Piped(send, _) => Some(send.clone()),
-        Mode::Prompt | Mode::Eval => None,
-    };
-    let mut runner = Runner::new(wake_stdin);
+    let mut runner = Runner::new(&mode);
     let asks = matches!(mode, Mode::Prompt);
     for file in &options.files {
         if asks {
@@ -286,8 +248,8 @@ fn run(options: &Options) -> ExitCode {
                 }
             }
         }
-        Mode::Piped(send, input) => {
-            if let Err(error) = read_piped(&mut runner, send.clone(), input) {
+        Mode::Piped => {
+            if let Err(error) = read_piped(&mut runner) {
                 eprintln!("levy: cannot read standard input: {error}");
                 return ExitCode::FAILURE;
             }

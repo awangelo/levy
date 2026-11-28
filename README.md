@@ -89,7 +89,7 @@ An evaluation stops when you press Ctrl-C or when it runs out of fuel, and eithe
 
 In a file, a statement runs on over the indented lines that follow it, and commands are not allowed. A bad statement is reported with its line and column, and loading goes on with the next one.
 
-With `-e STATEMENT`, or when standard input is not a terminal, nothing is asked: results go to standard output, errors to standard error, and the exit status is nonzero if a statement failed. Each `-e` and each line of standard input is one statement or command, as at the prompt, so an indented line there does not continue the one before. A script whose statements run on over indented lines needs `levy FILE` or `:load FILE`.
+With `-e STATEMENT`, or when standard input is not a terminal, nothing is asked: results go to standard output, errors to standard error, and the exit status is nonzero if a statement failed. Ctrl-C ends such a run as it ends any other command. Each `-e` and each line of standard input is one statement or command, as at the prompt, so an indented line there does not continue the one before. A script whose statements run on over indented lines needs `levy FILE` or `:load FILE`.
 
 ```
 levy examples/prelude.lam -e 'fact 5' -e ':compare fib 10'

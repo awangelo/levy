@@ -35,10 +35,14 @@ fn a_closed_output_pipe_ends_the_batch_quietly() {
     assert!(output.stderr.is_empty());
 }
 
+/// Outside the prompt, Ctrl-C ends levy as it ends any other command: by the
+/// signal, which is what tells a shell running it in a script to stop the
+/// script too. Here levy waits for the rest of a piped line.
 #[cfg(unix)]
 #[test]
-fn interrupt_wakes_the_cli_waiting_for_a_piped_line() {
+fn ctrl_c_ends_a_run_that_asks_nothing() {
     use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::process::ExitStatusExt;
     use std::process::Stdio;
     use std::sync::mpsc;
     use std::time::Duration;
@@ -50,6 +54,7 @@ fn interrupt_wakes_the_cli_waiting_for_a_piped_line() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     input.write_all(b":fuel\nunfinished").unwrap();
+    // The first line is answered once levy has set itself up.
     let mut response = String::new();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     output.read_line(&mut response).unwrap();
@@ -65,9 +70,10 @@ fn interrupt_wakes_the_cli_waiting_for_a_piped_line() {
     let (send, receive) = mpsc::channel();
     let waiter = std::thread::spawn(move || send.send(child.wait()).unwrap());
     let status = receive.recv_timeout(Duration::from_secs(5));
-    // Reap the child even if it waited for EOF instead of handling Ctrl-C.
+    // Reap the child even if it went on waiting for the rest of the line.
     drop(input);
     waiter.join().unwrap();
-    assert_eq!(status.unwrap().unwrap().code(), Some(130));
+    // SIGINT is signal 2 on every Unix.
+    assert_eq!(status.unwrap().unwrap().signal(), Some(2));
     assert_eq!(output.read_line(&mut String::new()).unwrap(), 0);
 }
