@@ -35,10 +35,10 @@ pub struct Stats {
     pub commutations: u64,
     /// Delimiters that vanished at the root or at a free variable.
     pub dissolutions: u64,
-    /// Nodes removed as garbage. The erasers that a collection plugs the
-    /// ports it cut with are not counted when a later one removes them, as
-    /// their number depends on when collections ran, so the net can shrink
-    /// by more than this grows.
+    /// Nodes removed as garbage. The count leaves out the erasers that a
+    /// collection puts on the ports it cuts: how many of those there are
+    /// depends on when collections ran, and the count must not. So a
+    /// collection can remove more nodes than it adds to this.
     pub collected: u64,
 }
 
