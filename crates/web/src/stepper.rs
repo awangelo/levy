@@ -78,12 +78,13 @@ pub struct NextView {
     pub rule: &'static str,
 }
 
+/// The counters the page shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct StatsView {
     pub beta: u64,
-    pub annihilations: u64,
-    pub commutations: u64,
-    pub dissolutions: u64,
+    /// The interactions of the other rules, as
+    /// [`Stats::bookkeeping`](levy_core::Stats::bookkeeping) counts them.
+    pub bookkeeping: u64,
     pub collected: u64,
 }
 
@@ -374,9 +375,7 @@ impl Stepper {
             term,
             stats: StatsView {
                 beta: stats.beta,
-                annihilations: stats.annihilations,
-                commutations: stats.commutations,
-                dissolutions: stats.dissolutions,
+                bookkeeping: stats.bookkeeping(),
                 collected: stats.collected,
             },
             size: net.len(),
@@ -987,5 +986,10 @@ mod tests {
         assert!(json.contains(r#""kind":"lam""#), "{json}");
         assert!(json.contains(r#""next":null"#), "{json}");
         assert!(json.contains(r#""size":2"#), "{json}");
+        // The page shows the bookkeeping as one count, which the frame holds.
+        let mut stepper = Stepper::load("(\\x. x) y").unwrap();
+        run_to_end(&mut stepper);
+        let json = serde_json::to_string(&stepper.frame(ALL)).unwrap();
+        assert!(json.contains(r#""beta":1,"bookkeeping":2,"#), "{json}");
     }
 }

@@ -459,7 +459,7 @@ function readout() {
   else colorize(ui.term, frame.term);
   const stats = frame.stats;
   ui.statBeta.textContent = stats.beta;
-  ui.statBookkeeping.textContent = stats.annihilations + stats.commutations + stats.dissolutions;
+  ui.statBookkeeping.textContent = stats.bookkeeping;
   ui.statNodes.textContent = frame.size;
   ui.statCollected.textContent = stats.collected;
   if (frame.error) {
