@@ -24,7 +24,7 @@ const SHAPES = {
   root: { r: 4, port: 4 },
   lam: { r: 15, port: 15 },
   app: { r: 15, port: 15 },
-  fan: { d: "M0,-16 L15,10 L-15,10 Z", port: 15 },
+  fan: { d: "M0,-16 L15,10 L-15,10 Z", port: 16 },
   // Half a disc of radius 14, centred 6 below: its dome reaches 8 above.
   delim: { d: "M-14,6 A14,14 0 0 1 14,6 Z", port: 8 },
   eraser: { r: 8, port: 8 },
@@ -223,7 +223,7 @@ function buildNode(node, isNext) {
   }
   if (text) svg("text", {}, group).textContent = text;
   if (node.height > 1) svg("text", { class: "height", x: 16, y: 15 }, group).textContent = `×${node.height}`;
-  return { id: node.id, kind: node.kind, group, turning, faces: null };
+  return { id: node.id, kind: node.kind, group, turning };
 }
 
 function buildWire(wire, isNext) {
@@ -255,13 +255,18 @@ function route(wire, a, b) {
   return { d: `M${a.x},${a.y} Q${bend.x},${bend.y} ${b.x},${b.y}`, bend };
 }
 
-// Puts the marker of a principal port on the wire, `distance` from the centre
-// of its node, where the wire crosses the rim.
-function placeDot(dot, from, towards, distance) {
+// The principal port and its shape both face the tangent at this end of the wire.
+function placePort(dot, node, from, towards) {
   if (!dot) return;
-  const length = Math.hypot(towards.x - from.x, towards.y - from.y) || 1;
-  dot.setAttribute("cx", from.x + ((towards.x - from.x) / length) * distance);
-  dot.setAttribute("cy", from.y + ((towards.y - from.y) / length) * distance);
+  const dx = towards.x - from.x;
+  const dy = towards.y - from.y;
+  const scale = SHAPES[node.kind].port / (Math.hypot(dx, dy) || 1);
+  dot.setAttribute("cx", from.x + dx * scale);
+  dot.setAttribute("cy", from.y + dy * scale);
+  if (node.turning) {
+    const angle = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
+    node.turning.setAttribute("transform", `rotate(${angle})`);
+  }
 }
 
 // Moves every element to the given positions.
@@ -269,19 +274,14 @@ function place(at) {
   for (const node of drawn.nodes) {
     const here = at.get(node.id);
     node.group.setAttribute("transform", `translate(${here.x},${here.y})`);
-    const target = node.turning && node.faces !== null ? at.get(node.faces) : null;
-    if (target) {
-      const angle = (Math.atan2(target.y - here.y, target.x - here.x) * 180) / Math.PI + 90;
-      node.turning.setAttribute("transform", `rotate(${angle})`);
-    }
   }
   for (const wire of drawn.wires) {
     const a = at.get(wire.a);
     const b = at.get(wire.b);
     const { d, bend } = route(wire, a, b);
     wire.path.setAttribute("d", d);
-    placeDot(wire.dotA, a, bend ?? b, SHAPES[wire.kindA].port);
-    placeDot(wire.dotB, b, bend ?? a, SHAPES[wire.kindB].port);
+    placePort(wire.dotA, wire.nodeA, a, bend ?? b);
+    placePort(wire.dotB, wire.nodeB, b, bend ?? a);
   }
 }
 
@@ -333,15 +333,12 @@ function draw(next, animate, spawn) {
     return;
   }
 
-  const kinds = new Map(next.nodes.map((node) => [node.id, node.kind]));
   const pair = next.next ? new Set([next.next.upper, next.next.lower]) : new Set();
   const nodes = new Map(next.nodes.map((node) => [node.id, buildNode(node, pair.has(node.id))]));
   drawn.nodes = [...nodes.values()];
   drawn.wires = next.wires.map((wire) => {
     const isNext = wire.a_port === 0 && wire.b_port === 0 && pair.has(wire.a) && pair.has(wire.b);
-    if (wire.a_port === 0) nodes.get(wire.a).faces = wire.b;
-    if (wire.b_port === 0) nodes.get(wire.b).faces = wire.a;
-    return { ...buildWire(wire, isNext), kindA: kinds.get(wire.a), kindB: kinds.get(wire.b) };
+    return { ...buildWire(wire, isNext), nodeA: nodes.get(wire.a), nodeB: nodes.get(wire.b) };
   });
 
   const targets = new Map(next.nodes.map((node) => [node.id, { x: node.column * COLUMN, y: node.row * ROW }]));
@@ -475,7 +472,7 @@ function readout() {
     // The stepper looks only so far for the next interaction.
     ui.next.textContent = `Stopped after ${frame.step} interactions: the term is too large to read on to the next one, or to its end.`;
   }
-  const done = !frame.next;
+  const done = !frame.next || Boolean(frame.error);
   for (const button of [ui.step, ui.beta, ui.play, ui.finish]) button.disabled = done;
   ui.back.disabled = !frame.can_go_back;
   // The start can always be gone back to, even when the steps cannot.
@@ -651,9 +648,9 @@ function load() {
 
 function back() {
   stop();
-  if (!session) return;
+  if (!session || !frame?.can_go_back) return;
   const undone = attempt(() => session.back());
-  if (undone === true) show(true, null);
+  if (undone !== FAILED) show(undone, null);
 }
 
 function reset() {

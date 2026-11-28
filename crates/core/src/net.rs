@@ -262,7 +262,8 @@ impl Net {
         let serial = self.next_plug_serial;
         self.next_plug_serial += 1;
         let eraser = self.insert(Kind::Eraser, serial);
-        self.link(eraser.principal(), port);
+        // The former peer of the open port has already been removed.
+        self.connect(eraser.principal(), port);
         eraser
     }
 
@@ -345,14 +346,20 @@ impl Net {
         self.node(port.node).links[usize::from(port.slot)]
     }
 
-    /// Connects two ports with a wire, forgetting their previous wires.
+    /// Connects two ports with a wire, leaving their former peers unlinked.
     pub fn link(&mut self, a: Port, b: Port) {
-        self.set_link(a, b);
-        self.set_link(b, a);
+        let former = [self.try_peer(a), self.try_peer(b)];
+        for peer in former.into_iter().flatten() {
+            self.node_mut(peer.node).links[usize::from(peer.slot)] = None;
+        }
+        self.connect(a, b);
     }
 
-    fn set_link(&mut self, from: Port, to: Port) {
-        self.node_mut(from.node).links[usize::from(from.slot)] = Some(to);
+    /// Writes both ends. During a rewrite the former peers can belong to
+    /// nodes being removed, whose old links are still needed by the rule.
+    fn connect(&mut self, a: Port, b: Port) {
+        self.node_mut(a.node).links[usize::from(a.slot)] = Some(b);
+        self.node_mut(b.node).links[usize::from(b.slot)] = Some(a);
     }
 
     /// Makes `new` take over the wire attached to `old`.
@@ -360,14 +367,14 @@ impl Net {
     /// The link stored at `old` goes stale, which is fine for a port whose
     /// node is about to be removed.
     pub(crate) fn transfer(&mut self, old: Port, new: Port) {
-        self.link(new, self.peer(old));
+        self.connect(new, self.peer(old));
     }
 
     /// Joins the wires attached to `a` and `b` into one, bypassing both.
     pub(crate) fn splice(&mut self, a: Port, b: Port) {
         let (beyond_a, beyond_b) = (self.peer(a), self.peer(b));
         if beyond_a != b {
-            self.link(beyond_a, beyond_b);
+            self.connect(beyond_a, beyond_b);
         }
     }
 
@@ -433,6 +440,23 @@ mod tests {
         net.link(net.root().principal(), eraser.principal());
         assert_eq!(net.peer(net.root().principal()), eraser.principal());
         assert_eq!(net.peer(eraser.principal()), net.root().principal());
+        assert_eq!(net.check(), Ok(()));
+    }
+
+    #[test]
+    fn relinking_releases_both_former_peers() {
+        let mut net = Net::new();
+        let a = net.root().principal();
+        let b = net.add(Kind::Eraser).principal();
+        let c = net.add(Kind::Eraser).principal();
+        let d = net.add(Kind::Eraser).principal();
+        net.link(a, b);
+        net.link(c, d);
+        net.link(a, c);
+        assert_eq!(net.try_peer(b), None);
+        assert_eq!(net.try_peer(d), None);
+        net.link(b, d);
+        net.link(a, c);
         assert_eq!(net.check(), Ok(()));
     }
 

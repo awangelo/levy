@@ -2,6 +2,7 @@
 //! like at each point.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use levy_core::net::{Kind, Net, NodeId};
 use levy_core::term::Nodes;
@@ -109,8 +110,34 @@ pub struct Frame {
     pub normal: bool,
     /// Whether stepping back is possible.
     pub can_go_back: bool,
-    /// Set if the net stopped making sense, which would be a bug.
+    /// An error encountered while reading, reducing, or restoring this frame.
     pub error: Option<String>,
+}
+
+struct Checkpoint {
+    machine: Arc<Machine>,
+    /// Operations from the previous checkpoint to this one. Empty at the oldest.
+    operations: Vec<u64>,
+    /// A checkpoint kept halfway through replay is evicted first.
+    halfway: bool,
+}
+
+impl Checkpoint {
+    fn initial(machine: &Arc<Machine>) -> Self {
+        Self {
+            machine: Arc::clone(machine),
+            operations: Vec::new(),
+            halfway: false,
+        }
+    }
+
+    fn capture(machine: &Machine, operations: Vec<u64>, halfway: bool) -> Self {
+        Self {
+            machine: Arc::new(machine.clone()),
+            operations,
+            halfway,
+        }
+    }
 }
 
 /// A reduction with its past.
@@ -121,27 +148,18 @@ pub struct Frame {
 /// before it with those operations done again.
 pub struct Stepper {
     /// The machine before any step, for starting over.
-    initial: Machine,
+    initial: Arc<Machine>,
     current: Machine,
     /// States the reduction went through, oldest first. Stepping back ends
     /// at the first.
-    snapshots: VecDeque<Machine>,
-    /// For each snapshot but the last, the operations that lead from it to
-    /// the next.
-    stretches: VecDeque<Vec<u64>>,
-    /// For each snapshot, whether going back kept it halfway to where it
-    /// went, only to make going further back cheap. Such states are kept
-    /// only where they fit, and are the first to be forgotten when the
-    /// snapshots take too much room.
-    halfway: VecDeque<bool>,
+    snapshots: VecDeque<Checkpoint>,
     /// The operations that lead from the last snapshot to the current state,
     /// each as the number of interactions it fired.
     since: Vec<u64>,
     /// How many bytes the snapshots may take between them, as
     /// [`Machine::bytes`] counts them.
     snapshot_bytes: usize,
-    /// What a step found wrong with the net, if one did. The machine cannot
-    /// go on from there, so nothing fires until the reduction goes back.
+    /// A reduction or replay error. A successful undo or reset clears it.
     failure: Option<Halt>,
 }
 
@@ -180,12 +198,11 @@ impl Stepper {
             Ok(_) | Err(Halt::OutOfFuel) => {}
             Err(halt) => return Err(halt.to_string()),
         }
+        let initial = Arc::new(machine.clone());
         Ok(Stepper {
-            snapshots: VecDeque::from([machine.clone()]),
-            initial: machine.clone(),
+            snapshots: VecDeque::from([Checkpoint::initial(&initial)]),
+            initial,
             current: machine,
-            stretches: VecDeque::new(),
-            halfway: VecDeque::from([false]),
             since: Vec::new(),
             snapshot_bytes: SNAPSHOT_BYTES,
             failure: None,
@@ -221,7 +238,8 @@ impl Stepper {
             self.current.collect();
             self.since.push(fired);
             if self.since.len() >= OPERATIONS_PER_SNAPSHOT {
-                self.snapshot();
+                let operations = std::mem::take(&mut self.since);
+                self.keep(Checkpoint::capture(&self.current, operations, false));
             }
         }
         if let Err(halt) = outcome {
@@ -230,113 +248,108 @@ impl Stepper {
         outcome
     }
 
-    /// Keeps the current state.
-    fn snapshot(&mut self) {
-        let stretch = std::mem::take(&mut self.since);
-        self.keep(self.current.clone(), stretch, false);
-    }
-
-    /// Keeps `state`, which `stretch` leads to from the last state kept. If
-    /// the states kept have grown too large, forgets those kept halfway
-    /// first, the oldest first, and then the oldest of the others.
-    fn keep(&mut self, state: Machine, stretch: Vec<u64>, halfway: bool) {
-        self.snapshots.push_back(state);
-        self.stretches.push_back(stretch);
-        self.halfway.push_back(halfway);
-        let mut bytes = self.kept_bytes();
+    /// Keeps the newest checkpoint, evicting halfway checkpoints first.
+    fn keep(&mut self, checkpoint: Checkpoint) {
+        self.snapshots.push_back(checkpoint);
+        let mut bytes: usize = self
+            .snapshots
+            .iter()
+            .map(|checkpoint| checkpoint.machine.bytes())
+            .sum();
         while bytes > self.snapshot_bytes && self.snapshots.len() > 1 {
             // The state just kept, the last, stays.
-            let index = (0..self.snapshots.len() - 1)
-                .find(|&index| self.halfway[index])
+            let index = self
+                .snapshots
+                .range(..self.snapshots.len() - 1)
+                .position(|checkpoint| checkpoint.halfway)
                 .unwrap_or(0);
-            if let Some(forgotten) = self.snapshots.remove(index) {
-                bytes -= forgotten.bytes();
-            }
-            self.halfway.remove(index);
-            // What led to the state forgotten and what led on from it make
-            // one stretch, unless it was the first.
-            if let Some(on) = self.stretches.remove(index)
-                && index > 0
-            {
-                let before = std::mem::take(&mut self.stretches[index - 1]);
-                self.stretches[index - 1] = joined(before, on);
+            let forgotten = self.snapshots.remove(index).expect("the checkpoint exists");
+            bytes -= forgotten.machine.bytes();
+            let onward = &mut self.snapshots[index].operations;
+            if index == 0 {
+                onward.clear();
+            } else {
+                *onward = joined(forgotten.operations, std::mem::take(onward));
             }
         }
-    }
-
-    /// The bytes the states kept take, as [`Machine::bytes`] counts them.
-    fn kept_bytes(&self) -> usize {
-        self.snapshots.iter().map(Machine::bytes).sum()
     }
 
     /// Whether there is an interaction to undo.
     pub fn can_go_back(&self) -> bool {
-        !(self.since.is_empty() && self.stretches.is_empty())
+        !self.since.is_empty() || self.snapshots.len() > 1
     }
 
-    /// Undoes the last interaction. Returns whether there was one to undo.
+    /// Undoes the last interaction. Returns whether the previous step was
+    /// restored. A replay failure is reported in [`Frame::error`].
     pub fn back(&mut self) -> bool {
-        if self.since.is_empty() {
-            // The current state is the last one kept: go back into the
-            // stretch that led to it.
-            let Some(stretch) = self.stretches.pop_back() else {
-                return false;
-            };
-            self.snapshots.pop_back();
-            self.halfway.pop_back();
-            self.since = stretch;
+        if !self.can_go_back() {
+            return false;
         }
-        // Undoing an interaction of an operation that fired several leaves
-        // an operation that fires one less.
-        match self.since.pop() {
-            Some(last) if last > 1 => self.since.push(last - 1),
-            _ => {}
+        if let Err(halt) = self.restore_previous() {
+            self.failure = Some(halt);
+            return false;
         }
-        let mut machine = self
-            .snapshots
-            .back()
-            .expect("the oldest state is never forgotten")
-            .clone();
-        // After a long run the last state kept can be most of the run back,
-        // as a state is kept every `OPERATIONS_PER_SNAPSHOT` operations,
-        // however many interactions those fire. Keeping states halfway to
-        // the target, then halfway again, makes the stretches between them
-        // shrink towards it, so that no later step back does again more
-        // than the stretch it goes into. One state near the target would
-        // only put off doing almost all of it again until the steps back
-        // pass that state. Halfway states should not cost the past they
-        // lead back to, though, so one is kept only if it fits beside the
-        // states kept already, and they are the first to go when room runs
-        // short. Once one does not fit, a state near the target is kept
-        // instead, as one would be without them.
-        let mut total: u64 = self.since.iter().sum();
+        true
+    }
+
+    fn restore_previous(&mut self) -> Result<(), Halt> {
+        let newest = self.snapshots.len() - 1;
+        let (base, mut remaining) = if self.since.is_empty() {
+            (newest - 1, self.snapshots[newest].operations.clone())
+        } else {
+            (newest, self.since.clone())
+        };
+        let last = remaining.pop().expect("there is an interaction to undo");
+        if last > 1 {
+            remaining.push(last - 1);
+        }
+        let mut machine = self.snapshots[base].machine.as_ref().clone();
+        // Keep halfway checkpoints to shorten repeated steps back. When one
+        // would displace older history, keep a checkpoint near the target.
+        // Stage them until the whole replay has reached the requested step.
+        let mut staged: Vec<Checkpoint> = Vec::new();
+        let mut total: u64 = remaining.iter().sum();
         while total > 2 * NEARBY {
-            let (far, near) = split(&self.since, total / 2);
-            replay(&mut machine, &far);
-            if self.kept_bytes() + machine.bytes() <= self.snapshot_bytes {
-                self.keep(machine.clone(), far, true);
-                self.since = near;
+            let (far, near) = split(&remaining, total / 2);
+            replay(&mut machine, &far)?;
+            let kept: usize = self
+                .snapshots
+                .range(..=base)
+                .chain(&staged)
+                .map(|checkpoint| checkpoint.machine.bytes())
+                .sum();
+            if machine.bytes() <= self.snapshot_bytes.saturating_sub(kept) {
+                staged.push(Checkpoint::capture(&machine, far, true));
+                remaining = near;
                 total -= total / 2;
             } else {
                 let (on, rest) = split(&near, total - total / 2 - NEARBY);
-                replay(&mut machine, &on);
-                self.keep(machine.clone(), joined(far, on), false);
-                self.since = rest;
+                replay(&mut machine, &on)?;
+                staged.push(Checkpoint::capture(&machine, joined(far, on), false));
+                remaining = rest;
                 break;
             }
         }
-        replay(&mut machine, &self.since);
+        replay(&mut machine, &remaining)?;
+        if self.steps().checked_sub(1) != Some(machine.stats().interactions()) {
+            return Err(Halt::Malformed(
+                "replaying the history reached the wrong step",
+            ));
+        }
+        self.snapshots.truncate(base + 1);
+        for checkpoint in staged {
+            self.keep(checkpoint);
+        }
+        self.since = remaining;
         self.current = machine;
         self.failure = None;
-        true
+        Ok(())
     }
 
     /// Goes back to the term as it was loaded.
     pub fn reset(&mut self) {
-        self.current = self.initial.clone();
-        self.snapshots = VecDeque::from([self.initial.clone()]);
-        self.stretches.clear();
-        self.halfway = VecDeque::from([false]);
+        self.current = self.initial.as_ref().clone();
+        self.snapshots = VecDeque::from([Checkpoint::initial(&self.initial)]);
         self.since.clear();
         self.failure = None;
     }
@@ -418,14 +431,23 @@ fn run(machine: &mut Machine, interactions: u64, until_beta: bool) -> Result<Opt
 
 /// Does again the operations of `stretch`, each with the collection that
 /// followed it.
-fn replay(machine: &mut Machine, stretch: &[u64]) {
-    for &fired in stretch {
-        // What worked once works again, the machine being the same.
-        if run(machine, fired, false).is_err() {
-            break;
+fn replay(machine: &mut Machine, stretch: &[u64]) -> Result<(), Halt> {
+    for &interactions in stretch {
+        let mut left = interactions;
+        while left > 0 {
+            let before = machine.stats().interactions();
+            run(machine, left, false)?;
+            let fired = machine.stats().interactions() - before;
+            if fired == 0 {
+                return Err(Halt::Malformed(
+                    "the history contains an interaction that cannot be replayed",
+                ));
+            }
+            left -= fired;
         }
         machine.collect();
     }
+    Ok(())
 }
 
 /// Joins two stretches that a cut made of one, joining the operation the cut
@@ -586,6 +608,32 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_replay_preserves_the_current_step_and_history() {
+        let mut stepper = Stepper::load("fact 2").unwrap();
+        for _ in 1..OPERATIONS_PER_SNAPSHOT {
+            stepper.step().unwrap().unwrap();
+        }
+        stepper.advance(u64::MAX, false).unwrap().unwrap();
+        assert_eq!(stepper.snapshots.len(), 2);
+        assert!(stepper.since.is_empty());
+        let mut before = stepper.frame(ALL);
+        // The final operation claims two extra interactions. Replay will
+        // reach normal form after staging several halfway checkpoints.
+        let operations = &mut stepper.snapshots[1].operations;
+        *operations.last_mut().unwrap() += 2;
+        let recorded = operations.clone();
+        assert!(!stepper.back());
+        let after = stepper.frame(ALL);
+        let error = after.error.as_deref().unwrap();
+        assert!(error.contains("cannot be replayed"));
+        before.error.clone_from(&after.error);
+        assert_eq!(after, before);
+        assert_eq!(stepper.snapshots.len(), 2);
+        assert_eq!(stepper.snapshots[1].operations, recorded);
+        assert!(stepper.since.is_empty());
+    }
+
+    #[test]
     fn stepping_back_restores_every_frame_of_a_long_run() {
         // Long enough to go through several snapshots.
         let mut stepper = Stepper::load(EXPONENT).unwrap();
@@ -671,7 +719,11 @@ mod tests {
         let mut stepper = Stepper::load(EXPONENT).unwrap();
         stepper.snapshot_bytes = 20_000;
         let total = run_to_end(&mut stepper);
-        let bytes: usize = stepper.snapshots.iter().map(Machine::bytes).sum();
+        let bytes: usize = stepper
+            .snapshots
+            .iter()
+            .map(|checkpoint| checkpoint.machine.bytes())
+            .sum();
         assert!(bytes <= 20_000, "{bytes}");
         // What is left of the past can still be gone back through, down to
         // the oldest state kept.
@@ -732,7 +784,12 @@ mod tests {
         }
         stepper.snapshot_bytes = 2 * largest;
         let operations = |stepper: &Stepper| {
-            stepper.stretches.iter().map(Vec::len).sum::<usize>() + stepper.since.len()
+            stepper
+                .snapshots
+                .iter()
+                .map(|checkpoint| checkpoint.operations.len())
+                .sum::<usize>()
+                + stepper.since.len()
         };
         let before = operations(&stepper);
         while stepper.back() {

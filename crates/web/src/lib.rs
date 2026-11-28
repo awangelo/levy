@@ -50,7 +50,8 @@ impl Session {
         self.stepper.steps() as f64
     }
 
-    /// Undoes the last interaction. Returns whether there was one to undo.
+    /// Undoes the last interaction. Returns whether the previous step was
+    /// restored. The frame reports any replay error.
     pub fn back(&mut self) -> bool {
         self.stepper.back()
     }

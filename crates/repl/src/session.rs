@@ -227,7 +227,7 @@ impl Session {
                 fail(out, &message)
             }
         };
-        if self.interrupted() {
+        if self.interrupted() || out.is_closed() {
             return reported;
         }
         match reference::normalize_unless(term, self.fuel, &|| self.interrupted()) {
@@ -261,13 +261,18 @@ impl Session {
             // One interaction at a time, so that the fuel given bounds the
             // call, and all the calls together spend no more than the limit.
             let left = self.fuel.saturating_sub(machine.spent());
+            // A term with exactly this many beta steps may have only
+            // bookkeeping left. Let it finish while there is fuel.
+            if shown == TRACE_LIMIT
+                && !machine.is_normal()
+                && (left == 0 || machine.next().is_some_and(|pair| pair.rule == Rule::Beta))
+            {
+                out.line(&format!("stopped after {TRACE_LIMIT} β-steps"));
+                return Ok(());
+            }
             match machine.advance_unless(1, false, left, &|| self.interrupted()) {
                 Ok(None) => break None,
                 Ok(Some(Rule::Beta)) => {
-                    if shown == TRACE_LIMIT {
-                        out.line(&format!("stopped after {TRACE_LIMIT} β-steps"));
-                        return Ok(());
-                    }
                     shown += 1;
                     match machine.readback_within(TRACE_READ_FUEL) {
                         Ok(Some(reduct)) => out.line(&format!("β {}", show(&reduct))),
@@ -340,6 +345,9 @@ impl Session {
             out.line("no definitions yet");
         }
         for (name, term) in self.definitions.iter() {
+            if out.is_closed() {
+                break;
+            }
             out.line(&format!("{name} = {}", show(term)));
         }
     }
@@ -376,6 +384,15 @@ impl Session {
     /// spent.
     fn admit(&self, term: &Term, out: &mut dyn Output) -> Result<(), Failed> {
         let size = term.size();
+        if size == usize::MAX {
+            return fail(
+                out,
+                &format!(
+                    "error: the term has {} with its definitions expanded, too large to build",
+                    Nodes(size)
+                ),
+            );
+        }
         if u64::try_from(size).is_ok_and(|size| size <= self.fuel) {
             return Ok(());
         }
@@ -683,6 +700,15 @@ mod tests {
         assert!(lines[101].starts_with("100 β-steps"), "{lines:?}");
         let lines = run(&mut session, r":trace 99 (\x. x) a");
         assert_eq!(lines[101], "stopped after 100 β-steps");
+        // Allow exactly the fuel used to reach the hundredth displayed step.
+        let source = r"99 (\x. x) a";
+        let mut machine = Machine::new(&levy_core::parse(source).unwrap()).unwrap();
+        while machine.stats().beta < TRACE_LIMIT {
+            machine.step().unwrap().unwrap();
+        }
+        session.fuel = machine.spent();
+        let lines = run(&mut session, &format!(":trace {source}"));
+        assert_eq!(lines[101], "stopped after 100 β-steps");
     }
 
     #[test]
@@ -720,18 +746,19 @@ mod tests {
         // Listing them measures each shared term once.
         let lines = run(&mut session, ":defs");
         assert_eq!(lines[10], "d10 = <a term of 3071 nodes>");
-        assert_eq!(lines[40], "d40 = <a term of 3298534883327 nodes>");
+        let size = usize::try_from(3_298_534_883_327u64).unwrap_or(usize::MAX);
+        assert_eq!(lines[40], format!("d40 = <a term of {}>", Nodes(size)));
         assert_eq!(
             lines[63],
             format!("d63 = <a term of {} nodes or more>", usize::MAX)
         );
-        // Nothing builds a net of trillions of nodes.
-        for input in ["d40", ":compare d40", ":trace d40", ":dot d40"] {
+        // Over the default fuel limit even when the size fits in 32 bits.
+        for input in ["d26", ":compare d26", ":trace d26", ":dot d26"] {
             let lines = run(&mut session, input);
             assert_eq!(
                 lines,
                 [
-                    "error: the term has 3298534883327 nodes with its definitions expanded, \
+                    "error: the term has 201326591 nodes with its definitions expanded, \
                      more than the limit of 100000000 units of fuel; raise it with `:fuel`"
                 ],
                 "{input}"
@@ -742,6 +769,11 @@ mod tests {
         assert!(failed(&mut session, "d3"));
         assert!(run(&mut session, ":fuel 23").is_empty());
         assert!(!failed(&mut session, ":dot d3"));
+        session.fuel = u64::MAX;
+        let saturated = session.definitions.get("d63").unwrap();
+        let mut out = Transcript::default();
+        assert!(session.admit(saturated, &mut out).is_err());
+        assert!(out.0[0].contains("too large to build"));
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -61,15 +62,27 @@ fn options(arguments: impl IntoIterator<Item = String>) -> Result<Options, Strin
 /// Results go to standard output and remarks to standard error.
 #[derive(Default)]
 struct Console {
-    /// Whether standard output is gone, as when `levy ... | head` has read
-    /// enough.
-    closed: bool,
+    write_error: Option<io::ErrorKind>,
+}
+
+impl Console {
+    fn status(&self) -> ExitCode {
+        match self.write_error {
+            None | Some(io::ErrorKind::BrokenPipe) => ExitCode::SUCCESS,
+            Some(_) => ExitCode::FAILURE,
+        }
+    }
 }
 
 impl Output for Console {
     fn line(&mut self, text: &str) {
-        if !self.closed && writeln!(io::stdout().lock(), "{text}").is_err() {
-            self.closed = true;
+        if !self.is_closed()
+            && let Err(error) = writeln!(io::stdout().lock(), "{text}")
+        {
+            self.write_error = Some(error.kind());
+            if error.kind() != io::ErrorKind::BrokenPipe {
+                self.remark(&format!("levy: cannot write standard output: {error}"));
+            }
         }
     }
 
@@ -79,7 +92,7 @@ impl Output for Console {
     }
 
     fn is_closed(&self) -> bool {
-        self.closed
+        self.write_error.is_some()
     }
 }
 
@@ -92,12 +105,24 @@ struct Runner {
     failed: bool,
 }
 
+enum PipedInput {
+    Line(io::Result<String>),
+    End,
+}
+
 impl Runner {
-    fn new() -> Runner {
+    fn new(wake_stdin: Option<SyncSender<PipedInput>>) -> Runner {
         let interrupt = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&interrupt);
-        // If the handler cannot be set, Ctrl-C ends the process as usual.
-        let _ = ctrlc::set_handler(move || flag.store(true, Ordering::Relaxed));
+        if let Err(error) = ctrlc::set_handler(move || {
+            flag.store(true, Ordering::Relaxed);
+            if let Some(send) = &wake_stdin {
+                // A queued line already wakes the reader, which checks the flag.
+                let _ = send.try_send(PipedInput::End);
+            }
+        }) {
+            eprintln!("levy: cannot install Ctrl-C handler: {error}");
+        }
         Runner {
             session: Session::new(Arc::clone(&interrupt)),
             console: Console::default(),
@@ -123,7 +148,7 @@ impl Runner {
 
     /// Whether a run that asks nothing should end here.
     fn is_over(&self, outcome: Outcome) -> bool {
-        outcome.quit || self.console.closed || self.interrupt.load(Ordering::Relaxed)
+        outcome.quit || self.console.is_closed() || self.interrupt.load(Ordering::Relaxed)
     }
 
     /// The exit status of a run that asks nothing.
@@ -133,18 +158,18 @@ impl Runner {
         } else if self.failed {
             ExitCode::FAILURE
         } else {
-            ExitCode::SUCCESS
+            self.console.status()
         }
     }
 }
 
 fn interact(runner: &mut Runner) -> rustyline::Result<()> {
-    // On a standard output that is gone, writing the prompt fails as well
-    // and ends the session with an error.
-    let _ = writeln!(
-        io::stdout().lock(),
-        "levy: optimal λ-reduction. `:help` lists the commands."
-    );
+    runner
+        .console
+        .line("levy: optimal λ-reduction. `:help` lists the commands.");
+    if runner.console.is_closed() {
+        return Ok(());
+    }
     let mut editor = DefaultEditor::new()?;
     loop {
         match editor.readline("λ> ") {
@@ -154,7 +179,7 @@ fn interact(runner: &mut Runner) -> rustyline::Result<()> {
                 }
                 // Ctrl-C stops the evaluation it is pressed during, no other.
                 runner.interrupt.store(false, Ordering::Relaxed);
-                if runner.feed(&line).quit || runner.console.closed {
+                if runner.feed(&line).quit || runner.console.is_closed() {
                     break Ok(());
                 }
             }
@@ -166,8 +191,11 @@ fn interact(runner: &mut Runner) -> rustyline::Result<()> {
 }
 
 fn run(options: &Options) -> ExitCode {
-    let mut runner = Runner::new();
     let asks = options.eval.is_empty() && io::stdin().is_terminal();
+    // A pipe can stay open indefinitely, even halfway through a line. Let
+    // the input thread and the interrupt handler wake the same receiver.
+    let pipe = (!asks && options.eval.is_empty()).then(|| mpsc::sync_channel(1));
+    let mut runner = Runner::new(pipe.as_ref().map(|(send, _)| send.clone()));
     for file in &options.files {
         if asks {
             // Ctrl-C stops the file it is pressed during, as it stops a
@@ -175,7 +203,7 @@ fn run(options: &Options) -> ExitCode {
             runner.interrupt.store(false, Ordering::Relaxed);
         }
         let outcome = runner.load(file);
-        if !asks && runner.is_over(outcome) {
+        if runner.console.is_closed() || (!asks && runner.is_over(outcome)) {
             return runner.status();
         }
     }
@@ -188,8 +216,19 @@ fn run(options: &Options) -> ExitCode {
         }
         return runner.status();
     }
-    if !asks {
-        for line in io::stdin().lock().lines() {
+    if let Some((send, input)) = pipe {
+        std::thread::spawn(move || {
+            for line in io::stdin().lock().lines() {
+                if send.send(PipedInput::Line(line)).is_err() {
+                    return;
+                }
+            }
+            let _ = send.send(PipedInput::End);
+        });
+        while let Ok(PipedInput::Line(line)) = input.recv() {
+            if runner.interrupt.load(Ordering::Relaxed) {
+                break;
+            }
             let line = match line {
                 Ok(line) => line,
                 Err(error) => {
@@ -205,7 +244,7 @@ fn run(options: &Options) -> ExitCode {
         return runner.status();
     }
     match interact(&mut runner) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => runner.console.status(),
         Err(error) => {
             eprintln!("levy: {error}");
             ExitCode::FAILURE
@@ -222,9 +261,9 @@ fn main() -> ExitCode {
         }
     };
     if options.help {
-        // Nothing can be done about a standard output that is gone.
-        let _ = writeln!(io::stdout().lock(), "{USAGE}");
-        return ExitCode::SUCCESS;
+        let mut console = Console::default();
+        console.line(USAGE);
+        return console.status();
     }
     run(&options)
 }

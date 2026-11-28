@@ -14,7 +14,6 @@
 //! fingerprint is possible in principle and negligible in practice.
 
 use std::collections::HashSet;
-use std::convert::Infallible;
 use std::rc::Rc;
 
 use crate::term::Term;
@@ -60,8 +59,8 @@ pub fn normalize(term: &Term, budget: u64) -> Result<Outcome, GaveUp> {
     normalize_unless(term, budget, &|| false)
 }
 
-/// Like [`normalize`], but asks `interrupted` every thousand units or so
-/// whether to give up, and returns [`GaveUp::Interrupted`] once it says yes.
+/// Like [`normalize`], but polls `interrupted` throughout the tree walks,
+/// including labeling the input and reading the result.
 pub fn normalize_unless(
     term: &Term,
     budget: u64,
@@ -70,13 +69,14 @@ pub fn normalize_unless(
     let mut reducer = Reducer {
         budget,
         interrupted,
+        until_poll: 0,
         beta_steps: 0,
         degrees: HashSet::new(),
     };
-    let labelled = Labelled::from_term(term);
+    let labelled = reducer.label(term)?;
     let normal = reducer.normalize(labelled)?;
     Ok(Outcome {
-        normal_form: normal.into_term(),
+        normal_form: reducer.unlabel(normal)?,
         beta_steps: reducer.beta_steps,
         families: reducer.degrees.len() as u64,
     })
@@ -194,62 +194,6 @@ impl Drop for Labelled {
     }
 }
 
-/// What a node turns out to be when a rebuilding pass looks at it.
-enum Opened<N, R, L, A> {
-    /// A finished result.
-    Leaf(R),
-    /// An abstraction: rebuild the body, then close it with the note.
-    Lam(L, N),
-    /// An application: rebuild function and argument, then join them.
-    App(A, N, N),
-}
-
-/// Rebuilds a tree from the leaves up, without recursion.
-///
-/// `open` looks at one node, function sides first, and says what is to be
-/// rebuilt below it. `lam` and `app` put the rebuilt parts together.
-fn rebuild<N, R, L, A, E>(
-    root: N,
-    mut open: impl FnMut(N) -> Result<Opened<N, R, L, A>, E>,
-    lam: impl Fn(L, R) -> R,
-    app: impl Fn(A, R, R) -> R,
-) -> Result<R, E> {
-    enum Step<N, L, A> {
-        Open(N),
-        Lam(L),
-        App(A),
-    }
-    const BALANCED: &str = "every step finds the results it waits for";
-    let mut steps = vec![Step::Open(root)];
-    let mut done: Vec<R> = Vec::new();
-    while let Some(step) = steps.pop() {
-        match step {
-            Step::Open(node) => match open(node)? {
-                Opened::Leaf(result) => done.push(result),
-                Opened::Lam(note, body) => {
-                    steps.push(Step::Lam(note));
-                    steps.push(Step::Open(body));
-                }
-                Opened::App(note, func, arg) => {
-                    steps.push(Step::App(note));
-                    steps.push(Step::Open(arg));
-                    steps.push(Step::Open(func));
-                }
-            },
-            Step::Lam(note) => {
-                let body = done.pop().expect(BALANCED);
-                done.push(lam(note, body));
-            }
-            Step::App(note) => {
-                let arg = done.pop().expect(BALANCED);
-                let func = done.pop().expect(BALANCED);
-                done.push(app(note, func, arg));
-            }
-        }
-    }
-    Ok(done.pop().expect(BALANCED))
-}
-
 impl Labelled {
     fn lam((label, name): (Label, Rc<str>), body: Labelled) -> Labelled {
         Labelled {
@@ -269,13 +213,97 @@ impl Labelled {
     fn into_parts(mut self) -> (Label, Shape) {
         (self.label, self.shape.take())
     }
+}
+
+/// What a node turns out to be when a rebuilding pass looks at it.
+enum Opened<N, R, L, A> {
+    /// A finished result.
+    Leaf(R),
+    /// An abstraction: rebuild the body, then close it with the note.
+    Lam(L, N),
+    /// An application: rebuild function and argument, then join them.
+    App(A, N, N),
+}
+
+struct Reducer<'a> {
+    budget: u64,
+    interrupted: &'a dyn Fn() -> bool,
+    until_poll: u64,
+    beta_steps: u64,
+    degrees: HashSet<Label>,
+}
+
+impl Reducer<'_> {
+    fn spend(&mut self) -> Result<(), GaveUp> {
+        self.budget = self.budget.checked_sub(1).ok_or(GaveUp::OutOfBudget)?;
+        Ok(())
+    }
+
+    fn poll_interrupt(&mut self) -> Result<(), GaveUp> {
+        if self.until_poll == 0 {
+            if (self.interrupted)() {
+                return Err(GaveUp::Interrupted);
+            }
+            self.until_poll = crate::INTERRUPT_CHECK;
+        }
+        self.until_poll -= 1;
+        Ok(())
+    }
+
+    /// Rebuilds a tree from the leaves up, without recursion.
+    ///
+    /// `open` looks at one node, function sides first, and says what is to be
+    /// rebuilt below it. `lam` and `app` put the rebuilt parts together.
+    fn rebuild<N, R, L, A>(
+        &mut self,
+        root: N,
+        mut open: impl FnMut(&mut Self, N) -> Result<Opened<N, R, L, A>, GaveUp>,
+        lam: impl Fn(L, R) -> R,
+        app: impl Fn(A, R, R) -> R,
+    ) -> Result<R, GaveUp> {
+        enum Step<N, L, A> {
+            Open(N),
+            Lam(L),
+            App(A),
+        }
+        const BALANCED: &str = "every step finds the results it waits for";
+        let mut steps = vec![Step::Open(root)];
+        let mut done: Vec<R> = Vec::new();
+        while let Some(step) = steps.pop() {
+            self.poll_interrupt()?;
+            match step {
+                Step::Open(node) => match open(self, node)? {
+                    Opened::Leaf(result) => done.push(result),
+                    Opened::Lam(note, body) => {
+                        steps.push(Step::Lam(note));
+                        steps.push(Step::Open(body));
+                    }
+                    Opened::App(note, func, arg) => {
+                        steps.push(Step::App(note));
+                        steps.push(Step::Open(arg));
+                        steps.push(Step::Open(func));
+                    }
+                },
+                Step::Lam(note) => {
+                    let body = done.pop().expect(BALANCED);
+                    done.push(lam(note, body));
+                }
+                Step::App(note) => {
+                    let arg = done.pop().expect(BALANCED);
+                    let func = done.pop().expect(BALANCED);
+                    done.push(app(note, func, arg));
+                }
+            }
+        }
+        Ok(done.pop().expect(BALANCED))
+    }
 
     /// Labels every subterm with an atom of its own.
-    fn from_term(term: &Term) -> Labelled {
+    fn label(&mut self, term: &Term) -> Result<Labelled, GaveUp> {
         let mut next_atom = 0;
-        let Ok(labelled): Result<Labelled, Infallible> = rebuild(
+        self.rebuild(
             term,
-            |term| {
+            |_, term| {
                 let label = Label::atom(next_atom);
                 next_atom += 1;
                 Ok(match term {
@@ -295,43 +323,23 @@ impl Labelled {
             },
             Labelled::lam,
             Labelled::app,
-        );
-        labelled
+        )
     }
 
-    fn into_term(self) -> Term {
-        let open = |node: Labelled| {
-            Ok(match node.into_parts().1 {
-                Shape::Var(index) => Opened::Leaf(Term::Var(index)),
-                Shape::Free(name) => Opened::Leaf(Term::Free(name.as_ref().to_owned())),
-                Shape::Lam(name, body) => Opened::Lam(name, *body),
-                Shape::App(func, arg) => Opened::App((), *func, *arg),
-            })
-        };
-        let Ok(term): Result<Term, Infallible> = rebuild(
-            self,
-            open,
+    fn unlabel(&mut self, term: Labelled) -> Result<Term, GaveUp> {
+        self.rebuild(
+            term,
+            |_, node| {
+                Ok(match node.into_parts().1 {
+                    Shape::Var(index) => Opened::Leaf(Term::Var(index)),
+                    Shape::Free(name) => Opened::Leaf(Term::Free(name.as_ref().to_owned())),
+                    Shape::Lam(name, body) => Opened::Lam(name, *body),
+                    Shape::App(func, arg) => Opened::App((), *func, *arg),
+                })
+            },
             |name: Rc<str>, body| Term::lam(name.as_ref(), body),
             |(), func, arg| Term::app(func, arg),
-        );
-        term
-    }
-}
-
-struct Reducer<'a> {
-    budget: u64,
-    interrupted: &'a dyn Fn() -> bool,
-    beta_steps: u64,
-    degrees: HashSet<Label>,
-}
-
-impl Reducer<'_> {
-    fn spend(&mut self) -> Result<(), GaveUp> {
-        self.budget = self.budget.checked_sub(1).ok_or(GaveUp::OutOfBudget)?;
-        if self.budget.is_multiple_of(crate::INTERRUPT_CHECK) && (self.interrupted)() {
-            return Err(GaveUp::Interrupted);
-        }
-        Ok(())
+        )
     }
 
     fn normalize(&mut self, term: Labelled) -> Result<Labelled, GaveUp> {
@@ -339,11 +347,11 @@ impl Reducer<'_> {
         // the function side of an application stuck on a variable is. Taking
         // it to head normal form again would walk the spine of the
         // application once for every argument.
-        let open = |(node, head_normal): (Labelled, bool)| {
+        let open = |reducer: &mut Self, (node, head_normal): (Labelled, bool)| {
             let node = if head_normal {
                 node
             } else {
-                self.head_normalize(node)?
+                reducer.head_normalize(node)?
             };
             let (label, shape) = node.into_parts();
             Ok(match shape {
@@ -352,7 +360,7 @@ impl Reducer<'_> {
                 leaf => Opened::Leaf(Labelled { label, shape: leaf }),
             })
         };
-        rebuild((term, false), open, Labelled::lam, Labelled::app)
+        self.rebuild((term, false), open, Labelled::lam, Labelled::app)
     }
 
     /// Contracts head redexes until the term is an abstraction or is stuck on
@@ -362,7 +370,8 @@ impl Reducer<'_> {
         // and its argument.
         let mut spine: Vec<(Label, Box<Labelled>)> = Vec::new();
         let mut head = term;
-        let head = loop {
+        let mut head = loop {
+            self.poll_interrupt()?;
             let (label, shape) = head.into_parts();
             head = match shape {
                 Shape::App(func, arg) => {
@@ -386,13 +395,14 @@ impl Reducer<'_> {
                 leaf => break Labelled { label, shape: leaf },
             };
         };
-        Ok(spine
-            .into_iter()
-            .rev()
-            .fold(head, |func, (label, arg)| Labelled {
+        for (label, arg) in spine.into_iter().rev() {
+            self.poll_interrupt()?;
+            head = Labelled {
                 label,
-                shape: Shape::App(Box::new(func), arg),
-            }))
+                shape: Shape::App(Box::new(head), arg),
+            };
+        }
+        Ok(head)
     }
 
     /// Replaces the variable bound by the binder just outside `target` by
@@ -405,12 +415,12 @@ impl Reducer<'_> {
         mark: Label,
     ) -> Result<Labelled, GaveUp> {
         // Each node goes with the number of binders between it and the top.
-        let open = |(node, depth): (Labelled, usize)| {
-            self.spend()?;
+        let open = |reducer: &mut Self, (node, depth): (Labelled, usize)| {
+            reducer.spend()?;
             let (label, shape) = node.into_parts();
             let shape = match shape {
                 Shape::Var(index) if index == depth => {
-                    let (copied, shape) = self.lifted(arg, depth)?.into_parts();
+                    let (copied, shape) = reducer.lifted(arg, depth)?.into_parts();
                     return Ok(Opened::Leaf(Labelled {
                         label: label.then(mark).then(copied),
                         shape,
@@ -427,17 +437,17 @@ impl Reducer<'_> {
             };
             Ok(Opened::Leaf(Labelled { label, shape }))
         };
-        rebuild((target, 0), open, Labelled::lam, Labelled::app)
+        self.rebuild((target, 0), open, Labelled::lam, Labelled::app)
     }
 
     /// Copies `term`, raising by `by` the variables that point out of it.
     fn lifted(&mut self, term: &Labelled, by: usize) -> Result<Labelled, GaveUp> {
         // Each node goes with the number of binders between it and the top:
         // a variable that points at least that far up points out.
-        rebuild(
+        self.rebuild(
             (term, 0),
-            |(node, cutoff): (&Labelled, usize)| {
-                self.spend()?;
+            |reducer, (node, cutoff): (&Labelled, usize)| {
+                reducer.spend()?;
                 let label = node.label;
                 let shape = match &node.shape {
                     Shape::Var(index) if *index >= cutoff => Shape::Var(index.saturating_add(by)),
@@ -581,6 +591,17 @@ mod tests {
         let omega = parse(r"(\x. x x) (\x. x x)").unwrap();
         let outcome = normalize_unless(&omega, u64::MAX, &|| true);
         assert_eq!(outcome.unwrap_err(), GaveUp::Interrupted);
+    }
+
+    #[test]
+    fn checking_a_normal_term_can_be_interrupted_without_spending_budget() {
+        let normal = Term::church(10_000);
+        let polls = std::cell::Cell::new(0);
+        let result = normalize_unless(&normal, 0, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() == 2
+        });
+        assert!(matches!(result, Err(GaveUp::Interrupted)));
     }
 
     #[test]
