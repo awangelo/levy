@@ -107,7 +107,7 @@ impl Policy for Observe<'_> {
 pub(crate) fn read(net: &Net, fuel: u64, interrupted: &dyn Fn() -> bool) -> Result<Term, Halt> {
     let mut observe = Observe(net);
     let mut state = Suspended::at_root(net);
-    let mut walker = Walker::new(&mut observe, &mut state, fuel, None, interrupted);
+    let mut walker = Walker::new(&mut observe, &mut state, fuel, interrupted);
     walker.term().map_err(Stop::halt)
 }
 
@@ -190,36 +190,24 @@ pub(crate) struct Walker<'a, P> {
     state: &'a mut Suspended,
     /// How many more nodes the walk may come to.
     fuel: u64,
-    /// The fuel the walk has after each rewrite but its first. With it, the
-    /// fuel bounds what one interaction spends, as
-    /// [`Machine::advance`](crate::machine::Machine::advance) has it.
-    /// Without, it bounds the walk as a whole.
-    refill: Option<u64>,
-    /// Whether the walk has rewritten a pair.
-    rewrote: bool,
-    /// How many nodes the walk has paid for, which the fuel cannot tell once
-    /// a refill has put it back up.
+    /// How many nodes the walk has paid for.
     spent: u64,
     /// Asked now and then whether to give up.
     interrupted: &'a dyn Fn() -> bool,
 }
 
 impl<'a, P: Policy> Walker<'a, P> {
-    /// A walk that goes on from `state` with `fuel`, and with `refill` after
-    /// each rewrite but its first if that is given.
+    /// A walk that goes on from `state` with `fuel`.
     pub(crate) fn new(
         policy: &'a mut P,
         state: &'a mut Suspended,
         fuel: u64,
-        refill: Option<u64>,
         interrupted: &'a dyn Fn() -> bool,
     ) -> Self {
         Walker {
             policy,
             state,
             fuel,
-            refill,
-            rewrote: false,
             spent: 0,
             interrupted,
         }
@@ -313,14 +301,6 @@ impl<'a, P: Policy> Walker<'a, P> {
                 false
             };
             if fired {
-                if std::mem::replace(&mut self.rewrote, true)
-                    && let Some(fuel) = self.refill
-                {
-                    // An interaction after the first has fuel of its own. The
-                    // walk was left no more than this by the one before, so
-                    // nothing is taken from it.
-                    self.fuel = fuel;
-                }
                 // The node of the top frame is gone, and whatever replaced it
                 // hangs from the frame before. Or it was the taller of two
                 // stacks that annihilated in part, and is left with a smaller

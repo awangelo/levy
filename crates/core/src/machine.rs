@@ -181,7 +181,7 @@ impl Machine {
             // There is nothing left to rewrite, only the result to read.
             return walk::read(&self.net, fuel, interrupted);
         }
-        let (outcome, _) = self.reduce(u64::MAX, fuel, None, interrupted);
+        let (outcome, _) = self.reduce(u64::MAX, fuel, interrupted);
         outcome.map_err(Stop::halt)
     }
 
@@ -199,27 +199,18 @@ impl Machine {
     /// or `None` if none fired: the net was in normal form already, or no
     /// interaction was allowed.
     ///
-    /// After an interaction the walk goes on to the pair that comes next and
-    /// stops in front of it, so stepping costs no more than running, and
-    /// [`next`](Machine::next) names that pair. Allowed no interactions, the
-    /// call does only that.
+    /// Once it has fired all it may, the walk goes on to the pair that comes
+    /// next and stops in front of it, so stepping costs no more than running,
+    /// and [`next`](Machine::next) names that pair. Allowed no interactions,
+    /// the call does only that.
     ///
-    /// `fuel_per_interaction` is what one interaction may spend, counted as
-    /// for [`normalize`](Machine::normalize): on the way to its pair, on the
-    /// pair, and on the way to the pair after. A call that allows one
-    /// interaction is bounded by it as a whole. One that allows more does
-    /// what as many calls that allow one would do, up to the first whose
-    /// walk stops short of the next pair or runs out of fuel on reaching it,
-    /// so where the walk stands after an interaction does not depend on how
-    /// many were asked for at once. If the fuel runs out before anything has
-    /// fired, the call returns [`Halt::OutOfFuel`], and a later call goes on
-    /// from there.
-    pub fn advance(
-        &mut self,
-        interactions: u64,
-        fuel_per_interaction: u64,
-    ) -> Result<Option<Rule>, Halt> {
-        self.advance_unless(interactions, fuel_per_interaction, &|| false)
+    /// `fuel` bounds the work of the whole call, counted as for
+    /// [`normalize`](Machine::normalize). If it runs out before anything has
+    /// fired, the call returns [`Halt::OutOfFuel`], and if it runs out after,
+    /// the rule fired last. Either way a later call goes on from where the
+    /// walk stopped.
+    pub fn advance(&mut self, interactions: u64, fuel: u64) -> Result<Option<Rule>, Halt> {
+        self.advance_unless(interactions, fuel, &|| false)
     }
 
     /// Like [`advance`](Machine::advance), but asks `interrupted` every
@@ -229,17 +220,13 @@ impl Machine {
     pub fn advance_unless(
         &mut self,
         interactions: u64,
-        fuel_per_interaction: u64,
+        fuel: u64,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Option<Rule>, Halt> {
         if self.is_normal() {
             return Ok(None);
         }
-        // An interaction with a call to itself pays for its pair out of the
-        // fuel of that call and goes on with the rest. In a call it shares,
-        // the walk has paid for the pair by the time it fires.
-        let refill = Some(fuel_per_interaction.saturating_sub(1));
-        match self.reduce(interactions, fuel_per_interaction, refill, interrupted) {
+        match self.reduce(interactions, fuel, interrupted) {
             (Ok(_) | Err(Stop::Paused), last) => Ok(last),
             // What fired is reported, and the walk is left on its way to the
             // next pair, for a later call to take up.
@@ -249,15 +236,12 @@ impl Machine {
     }
 
     /// Takes up the walk where it stopped, or starts one at the root, and
-    /// rewrites what it comes across within the limits given. `refill` is
-    /// the fuel the walk has after each rewrite but its first, if it is not
-    /// to make do with `fuel`. Returns what became of the walk, and the rule
-    /// fired last.
+    /// rewrites what it comes across within the limits given. Returns what
+    /// became of the walk, and the rule fired last.
     fn reduce(
         &mut self,
         interactions: u64,
         fuel: u64,
-        refill: Option<u64>,
         interrupted: &dyn Fn() -> bool,
     ) -> (Result<Term, Stop>, Option<Rule>) {
         // The walk stays in its box from one call to the next, so that a
@@ -271,7 +255,7 @@ impl Machine {
             interactions,
             last: None,
         };
-        let mut walker = Walker::new(&mut reduce, &mut state, fuel, refill, interrupted);
+        let mut walker = Walker::new(&mut reduce, &mut state, fuel, interrupted);
         let outcome = walker.term();
         let spent = walker.spent();
         let last = reduce.last;
@@ -575,65 +559,6 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_leaves_the_machine_where_single_interactions_do() {
-        // The net, the walk and the fuel spent.
-        let state = |machine: &Machine| {
-            let net = &machine.net;
-            let nodes: Vec<_> = net
-                .nodes()
-                .map(|(id, kind)| (id, kind, net.serial(id)))
-                .collect();
-            let wires: Vec<_> = net.wires().collect();
-            format!(
-                "{nodes:?} {wires:?} {:?} {}",
-                machine.progress, machine.spent
-            )
-        };
-        let ample = [
-            (r"40 (\x. f x x) a", 10_000),
-            (r"(\f. f (f (\x. x))) (\g. g (\y. y))", u64::MAX),
-            (r"2 2 2 2", 1_000),
-        ];
-        // Fuel this small often runs out just as a walk reaches the next
-        // pair, which ends a batch where calls one at a time go on.
-        let scant = ample
-            .into_iter()
-            .flat_map(|(source, _)| (1..=20).map(move |fuel| (source, fuel)));
-        for (source, fuel) in ample.into_iter().chain(scant) {
-            let mut single = machine(source);
-            let mut batched = machine(source);
-            for batch in [1, 2, 3, 5, 8, 13, 400, 100_000, 7] {
-                let fired = batched.advance(batch, fuel);
-                let mut singly = || {
-                    let (mut last, mut exhausted) = (None, false);
-                    for done in 0..batch {
-                        // One call does not send on a walk that it saw stop
-                        // short of the next pair, or run out of fuel on
-                        // reaching it. Where a call that allows one
-                        // interaction leaves the walk does not tell that from
-                        // a pause in front of the pair, but what it spent
-                        // does: a pause gives back what the pair cost, so it
-                        // never spends the whole fuel.
-                        if done > 0 && (single.next().is_none() || exhausted) {
-                            break;
-                        }
-                        let before = single.spent();
-                        match single.advance(1, fuel)? {
-                            Some(rule) => last = Some(rule),
-                            None => break,
-                        }
-                        exhausted = single.spent() - before == fuel;
-                    }
-                    Ok(last)
-                };
-                assert_eq!(fired, singly(), "{source}: fuel {fuel}, a batch of {batch}");
-                assert_eq!(batched.stats(), single.stats(), "{source}: {fuel}, {batch}");
-                assert_eq!(state(&batched), state(&single), "{source}: {fuel}, {batch}");
-            }
-        }
-    }
-
-    #[test]
     fn one_interaction_at_a_time_spends_what_running_does() {
         for source in [
             r"(\x. x x) (\x. x) ((\y. y) (\z. z)) w",
@@ -658,20 +583,6 @@ mod tests {
             assert_eq!(budgeted.spent(), fuel, "{source}");
             assert_eq!(budgeted.readback(), Ok(expected), "{source}");
         }
-    }
-
-    #[test]
-    fn an_interrupt_is_seen_however_the_fuel_is_refilled() {
-        // Each interaction of this term walks a few nodes, after which a
-        // refill puts the fuel back to one short of a multiple of the
-        // interval between two looks at the interrupt.
-        let mut machine = machine(r"(\x. x x) (\x. x x)");
-        let fuel = 10 * crate::INTERRUPT_CHECK - 1;
-        let interrupted = || true;
-        let (outcome, _) = machine.reduce(100_000, fuel, Some(fuel), &interrupted);
-        assert_eq!(outcome, Err(Stop::Halt(Halt::Interrupted)));
-        assert!(machine.stats().interactions() < crate::INTERRUPT_CHECK);
-        assert_eq!(machine.net().check(), Ok(()));
     }
 
     #[test]
