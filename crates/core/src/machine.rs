@@ -232,8 +232,8 @@ impl Machine {
     /// [`next`](Machine::next) names that pair. Allowed no interactions, the
     /// call does only that.
     ///
-    /// `fuel` is what one interaction may spend, counted as for
-    /// [`normalize`](Machine::normalize): on the way to its pair, on the
+    /// `fuel_per_interaction` is what one interaction may spend, counted as
+    /// for [`normalize`](Machine::normalize): on the way to its pair, on the
     /// pair, and on the way to the pair after. A call that allows one
     /// interaction is bounded by it as a whole. One that allows more does
     /// what as many calls that allow one would do, up to the first whose
@@ -246,9 +246,9 @@ impl Machine {
         &mut self,
         interactions: u64,
         until_beta: bool,
-        fuel: u64,
+        fuel_per_interaction: u64,
     ) -> Result<Option<Rule>, Halt> {
-        self.advance_unless(interactions, until_beta, fuel, &|| false)
+        self.advance_unless(interactions, until_beta, fuel_per_interaction, &|| false)
     }
 
     /// Like [`advance`](Machine::advance), but asks `interrupted` every
@@ -259,7 +259,7 @@ impl Machine {
         &mut self,
         interactions: u64,
         until_beta: bool,
-        fuel: u64,
+        fuel_per_interaction: u64,
         interrupted: &dyn Fn() -> bool,
     ) -> Result<Option<Rule>, Halt> {
         if self.is_normal() {
@@ -268,8 +268,14 @@ impl Machine {
         // An interaction with a call to itself pays for its pair out of the
         // fuel of that call and goes on with the rest. In a call it shares,
         // the walk has paid for the pair by the time it fires.
-        let refill = Some(fuel.saturating_sub(1));
-        match self.reduce(interactions, until_beta, fuel, refill, interrupted) {
+        let refill = Some(fuel_per_interaction.saturating_sub(1));
+        match self.reduce(
+            interactions,
+            until_beta,
+            fuel_per_interaction,
+            refill,
+            interrupted,
+        ) {
             (Ok(_) | Err(Stop::Paused), last) => Ok(last),
             // What fired is reported, and the walk is left on its way to the
             // next pair, for a later call to take up.
