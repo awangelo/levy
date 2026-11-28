@@ -101,9 +101,10 @@ function svg(name, attributes, parent) {
 
 // ---------------------------------------------------------------- colors
 
-// The tokens of the language, as the parser reads them. A name never holds
-// a λ, which always starts an abstraction.
-const TOKEN = /(--[^\n]*)|([λ\\])|(\d+)|((?:(?!λ)[\p{L}_])(?:(?!λ)[\p{L}\p{N}_'])*)|(=)|([().])|(\s+|.)/gu;
+// The tokens of the language, as the parser reads them. Letters are those of
+// the Unicode Alphabetic property, which Rust's `char::is_alphabetic` takes,
+// and a name never holds a λ, which always starts an abstraction.
+const TOKEN = /(--[^\n]*)|([λ\\])|(\d+)|((?:(?!λ)[\p{Alphabetic}_])(?:(?!λ)[\p{Alphabetic}\p{N}_'])*)|(=)|([().])|(\s+|.)/gu;
 const DEFINES = /[ \t]*=/y;
 
 function span(kind, text) {
