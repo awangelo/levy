@@ -1,6 +1,6 @@
 //! Differential tests: the optimal machine against the reference reducer.
 //!
-//! Four properties are checked, on every closed term up to a small size, on
+//! Five properties are checked, on every closed term up to a small size, on
 //! random larger terms with and without free variables, and on a corpus of
 //! classic examples:
 //!
@@ -10,7 +10,8 @@
 //! 3. no rule other than beta changes the term a net stands for;
 //! 4. it makes no difference whether a reduction runs in one go, one
 //!    interaction at a time, in batches, in slices of fuel, or with garbage
-//!    collected at every turn.
+//!    collected at every turn;
+//! 5. a term with no normal form stops at the fuel limit.
 //!
 //! The random terms come from a fixed seed, so a failure can be reproduced.
 //! Set `LEVY_TEST_SEED` to a number to try other terms.
@@ -25,7 +26,8 @@ use levy_core::net::Kind;
 use levy_core::translate::translate;
 use levy_core::{Definitions, Halt, Machine, Rule, Term, reference};
 
-/// Budget of the reference reducer, in beta-steps plus copied nodes.
+/// Budget of the reference reducer, in beta-steps plus the nodes its
+/// substitutions go through or copy.
 const REFERENCE_BUDGET: u64 = 20_000;
 /// Fuel of the machine, in steps of its walk.
 const MACHINE_FUEL: u64 = 5_000_000;
@@ -180,16 +182,26 @@ const VARIANTS: [&str; 14] = [
     "dissolve: delimiter and root",
 ];
 
-/// Reduces `term` one interaction at a time and checks that nothing but a
-/// beta changes the term the net stands for, and that every beta keeps it
-/// within the reduction to `normal`, if that is known. Counts the kinds of
-/// interaction it sees.
+/// How far `check_steps` follows a reduction, in interactions. It has to
+/// stop somewhere, as the term may have no normal form.
+const INTERACTIONS_CHECKED: usize = 400;
+
+/// Fuel for reading back the term after each interaction `check_steps`
+/// checks. A small net can stand for a term far too large to read at every
+/// interaction, and the check stops following a term that has grown so.
+const READ_FUEL: u64 = 100_000;
+
+/// Reduces `term` one interaction at a time, for at most
+/// `INTERACTIONS_CHECKED` of them and while the term the net stands for can
+/// be read within `READ_FUEL`, and checks that nothing but a beta changes
+/// that term, and that every beta keeps it within the reduction to
+/// `normal`, if that is known. Counts the kinds of interaction it sees.
 fn check_steps(term: &Term, normal: Option<&Term>, seen: &mut BTreeMap<String, u64>) {
     let mut machine = Machine::new(term).expect("the term has no unbound index");
     // Up to the first pair, so that it can be announced.
     assert_eq!(machine.advance(0, false, u64::MAX), Ok(None), "{term}");
     let mut current = term.clone();
-    for _ in 0..400 {
+    for _ in 0..INTERACTIONS_CHECKED {
         let Some(expected) = variant(&machine) else {
             assert_eq!(machine.step(), Ok(None), "{term}");
             break;
@@ -204,9 +216,12 @@ fn check_steps(term: &Term, normal: Option<&Term>, seen: &mut BTreeMap<String, u
         );
         *seen.entry(expected).or_default() += 1;
         assert_eq!(machine.net().check(), Ok(()), "{term}");
-        let next = machine
-            .readback()
-            .unwrap_or_else(|halt| panic!("{term}: after {rule:?}: {halt}"));
+        let Some(next) = machine
+            .readback_within(READ_FUEL)
+            .unwrap_or_else(|halt| panic!("{term}: after {rule:?}: {halt}"))
+        else {
+            break;
+        };
         if rule == Rule::Beta {
             if let Some(normal) = normal {
                 let reduct = reference::normalize(&next, REFERENCE_BUDGET * 10)
@@ -435,8 +450,8 @@ fn only_beta_changes_the_term() {
 #[test]
 fn how_a_reduction_is_driven_makes_no_difference() {
     let mut random = Random(seed(0xD21FE));
-    let mut sample: Vec<Term> = closed_terms(7).collect();
-    for round in 0..800 {
+    let mut sample: Vec<Term> = closed_terms(8).collect();
+    for round in 0..2_400 {
         let shape = Shape {
             redexes: [2, 5, 9][round % 3],
             free: [0, 3][round % 2],
@@ -446,6 +461,7 @@ fn how_a_reduction_is_driven_makes_no_difference() {
     }
     sample.extend(["fact 3", "fib 7", "2 2 2 2 id id", "pred 5"].map(corpus_term));
     let mut finished = 0;
+    let mut removed = 0;
     for term in sample {
         let machine = || Machine::new(&term).expect("the term has no unbound index");
         let mut direct = machine();
@@ -510,42 +526,9 @@ fn how_a_reduction_is_driven_makes_no_difference() {
         // even the count of what was collected is the same.
         direct.collect();
         assert_eq!(collected.stats(), direct.stats(), "{term}");
+        removed += collected.stats().collected;
     }
-    assert!(finished > 800, "only {finished} terms have a normal form");
-}
-
-#[test]
-fn collecting_garbage_changes_nothing() {
-    let mut random = Random(seed(0xC0FFEE));
-    let mut sample: Vec<Term> = closed_terms(8).collect();
-    for _ in 0..3_000 {
-        let size = 10 + random.below(30);
-        let shape = Shape {
-            redexes: 5,
-            free: 0,
-        };
-        sample.push(random.term(size, 0, shape));
-    }
-    let mut removed = 0;
-    for term in sample {
-        let mut direct = Machine::new(&term).expect("the term is closed");
-        let Ok(expected) = direct.normalize(20_000) else {
-            continue;
-        };
-        // The same reduction, with a collection after every interaction.
-        let mut stepped = Machine::new(&term).expect("the term is closed");
-        while let Some(rule) = stepped
-            .step()
-            .unwrap_or_else(|halt| panic!("{term}: {halt}"))
-        {
-            stepped.collect();
-            assert_eq!(stepped.net().check(), Ok(()), "{term}: after {rule:?}");
-        }
-        assert_eq!(stepped.readback(), Ok(expected), "{term}");
-        direct.collect();
-        assert_eq!(stepped.stats(), direct.stats(), "{term}");
-        removed += stepped.stats().collected;
-    }
+    assert!(finished > 2_800, "only {finished} terms have a normal form");
     println!("collected {removed} nodes");
     assert!(removed > 0, "no term left garbage behind");
 }
@@ -643,8 +626,9 @@ fn divergence_costs_no_more_than_the_fuel() {
 
 #[test]
 fn optimal_sharing_beats_normal_order() {
-    // Each of the `n` nested applications of `2` doubles the work of normal
-    // order, but all the copies it makes fall in the same families.
+    // Every `2` in `2 2 2 2` uses its argument twice, so normal order
+    // reduces the same redexes over and over, but all the copies it makes
+    // fall in the same families.
     let term = corpus_term(r"2 2 2 2 id id");
     let expected = reference::normalize(&term, 50_000_000).expect("the term normalizes");
     let mut machine = Machine::new(&term).expect("the term is closed");

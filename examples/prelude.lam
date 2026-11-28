@@ -37,4 +37,6 @@ neq = \m n. not (eq m n)
 -- Recursion
 fix  = \f. (\x. f (x x)) (\x. f (x x))
 fact = fix (\self n. iszero n 1 (times n (self (pred n))))
-fib  = \n. fst (n (\p. pair (snd p) (plus (fst p) (snd p))) (pair 0 1))
+
+-- Iteration: `fib n` applies a step to a pair n times, with no fixed point
+fib = \n. fst (n (\p. pair (snd p) (plus (fst p) (snd p))) (pair 0 1))
