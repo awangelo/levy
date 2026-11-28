@@ -7,7 +7,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
@@ -110,6 +110,37 @@ enum PipedInput {
     End,
 }
 
+/// Where a run takes its statements from, which also decides what its exit
+/// status says.
+enum Mode {
+    /// A person types them at the prompt. What fails there is answered
+    /// there, so the exit status says only whether the output could be
+    /// written.
+    Prompt,
+    /// The `-e` options give them. The exit status says whether all of them
+    /// worked, and is 130 if Ctrl-C cut the run short.
+    Eval,
+    /// Standard input, which is not a terminal, gives one per line, and the
+    /// exit status is as for `-e`. A pipe can stay open indefinitely, even
+    /// halfway through a line, so the lines come through this channel, which
+    /// the interrupt handler can wake as well.
+    Piped(SyncSender<PipedInput>, Receiver<PipedInput>),
+}
+
+impl Mode {
+    /// The mode that the options and standard input call for.
+    fn of(options: &Options) -> Mode {
+        if !options.eval.is_empty() {
+            Mode::Eval
+        } else if io::stdin().is_terminal() {
+            Mode::Prompt
+        } else {
+            let (send, receive) = mpsc::sync_channel(1);
+            Mode::Piped(send, receive)
+        }
+    }
+}
+
 impl Runner {
     fn new(wake_stdin: Option<SyncSender<PipedInput>>) -> Runner {
         let interrupt = Arc::new(AtomicBool::new(false));
@@ -151,8 +182,11 @@ impl Runner {
         outcome.quit || self.console.is_closed() || self.interrupt.load(Ordering::Relaxed)
     }
 
-    /// The exit status of a run that asks nothing.
-    fn status(&self) -> ExitCode {
+    /// The exit status of a run in `mode`.
+    fn status(&self, mode: &Mode) -> ExitCode {
+        if let Mode::Prompt = mode {
+            return self.console.status();
+        }
         if self.interrupt.load(Ordering::Relaxed) {
             ExitCode::from(INTERRUPTED)
         } else if self.failed {
@@ -190,12 +224,42 @@ fn interact(runner: &mut Runner) -> rustyline::Result<()> {
     }
 }
 
+/// Runs the lines of standard input, one statement or command each, until
+/// it ends, a line asks to quit, or Ctrl-C. The lines come through the
+/// channel that `send` and `input` are the ends of.
+fn read_piped(
+    runner: &mut Runner,
+    send: SyncSender<PipedInput>,
+    input: &Receiver<PipedInput>,
+) -> io::Result<()> {
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if send.send(PipedInput::Line(line)).is_err() {
+                return;
+            }
+        }
+        let _ = send.send(PipedInput::End);
+    });
+    while let Ok(PipedInput::Line(line)) = input.recv() {
+        if runner.interrupt.load(Ordering::Relaxed) {
+            break;
+        }
+        let outcome = runner.feed(&line?);
+        if runner.is_over(outcome) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn run(options: &Options) -> ExitCode {
-    let asks = options.eval.is_empty() && io::stdin().is_terminal();
-    // A pipe can stay open indefinitely, even halfway through a line. Let
-    // the input thread and the interrupt handler wake the same receiver.
-    let pipe = (!asks && options.eval.is_empty()).then(|| mpsc::sync_channel(1));
-    let mut runner = Runner::new(pipe.as_ref().map(|(send, _)| send.clone()));
+    let mode = Mode::of(options);
+    let wake_stdin = match &mode {
+        Mode::Piped(send, _) => Some(send.clone()),
+        Mode::Prompt | Mode::Eval => None,
+    };
+    let mut runner = Runner::new(wake_stdin);
+    let asks = matches!(mode, Mode::Prompt);
     for file in &options.files {
         if asks {
             // Ctrl-C stops the file it is pressed during, as it stops a
@@ -204,52 +268,32 @@ fn run(options: &Options) -> ExitCode {
         }
         let outcome = runner.load(file);
         if runner.console.is_closed() || (!asks && runner.is_over(outcome)) {
-            return runner.status();
+            return runner.status(&mode);
         }
     }
-    if !options.eval.is_empty() {
-        for statement in &options.eval {
-            let outcome = runner.feed(statement);
-            if runner.is_over(outcome) {
-                break;
+    match &mode {
+        Mode::Prompt => {
+            if let Err(error) = interact(&mut runner) {
+                eprintln!("levy: {error}");
+                return ExitCode::FAILURE;
             }
         }
-        return runner.status();
-    }
-    if let Some((send, input)) = pipe {
-        std::thread::spawn(move || {
-            for line in io::stdin().lock().lines() {
-                if send.send(PipedInput::Line(line)).is_err() {
-                    return;
+        Mode::Eval => {
+            for statement in &options.eval {
+                let outcome = runner.feed(statement);
+                if runner.is_over(outcome) {
+                    break;
                 }
             }
-            let _ = send.send(PipedInput::End);
-        });
-        while let Ok(PipedInput::Line(line)) = input.recv() {
-            if runner.interrupt.load(Ordering::Relaxed) {
-                break;
-            }
-            let line = match line {
-                Ok(line) => line,
-                Err(error) => {
-                    eprintln!("levy: cannot read standard input: {error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            let outcome = runner.feed(&line);
-            if runner.is_over(outcome) {
-                break;
+        }
+        Mode::Piped(send, input) => {
+            if let Err(error) = read_piped(&mut runner, send.clone(), input) {
+                eprintln!("levy: cannot read standard input: {error}");
+                return ExitCode::FAILURE;
             }
         }
-        return runner.status();
     }
-    match interact(&mut runner) {
-        Ok(()) => runner.console.status(),
-        Err(error) => {
-            eprintln!("levy: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    runner.status(&mode)
 }
 
 fn main() -> ExitCode {
