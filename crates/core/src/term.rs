@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 /// Subterms are shared, so cloning a term is cheap whatever its size. Nothing
 /// here recurses on the shape of a term: printing, comparing, measuring and
 /// dropping all work on terms nested millions deep.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub enum Term {
     /// A bound variable, as a de Bruijn index (0 is the innermost binder).
     Var(usize),
@@ -258,6 +258,15 @@ impl fmt::Display for Term {
             next_suffix: HashMap::new(),
         };
         printer.write(self, f)
+    }
+}
+
+impl fmt::Debug for Term {
+    /// Prints the term as [`Display`](fmt::Display) does. A derived
+    /// implementation would recurse on the shape of the term, and so
+    /// overflow the stack on a deep one.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
 }
 
@@ -536,6 +545,8 @@ mod tests {
         let text = numeral.to_string();
         assert!(text.starts_with("λf x. f (f (f "));
         assert!(text.trim_end_matches(')').ends_with("(f x"));
+        // Debug, which a failed assertion prints, prints the same.
+        assert!(format!("{numeral:?}") == text);
         // A chain nested on the function side, and a tower of binders.
         let chain = (0..depth).fold(Term::free("a"), |func, _| Term::app(func, Term::free("b")));
         assert_eq!(chain.size(), 2 * 300_000 + 1);

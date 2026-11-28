@@ -73,8 +73,7 @@ pub fn normalize_unless(
         beta_steps: 0,
         degrees: HashSet::new(),
     };
-    let mut next_atom = 0;
-    let labelled = Labelled::from_term(term, &mut next_atom);
+    let labelled = Labelled::from_term(term);
     let normal = reducer.normalize(labelled)?;
     Ok(Outcome {
         normal_form: normal.into_term(),
@@ -272,12 +271,13 @@ impl Labelled {
     }
 
     /// Labels every subterm with an atom of its own.
-    fn from_term(term: &Term, next_atom: &mut u64) -> Labelled {
+    fn from_term(term: &Term) -> Labelled {
+        let mut next_atom = 0;
         let Ok(labelled): Result<Labelled, Infallible> = rebuild(
             term,
             |term| {
-                let label = Label::atom(*next_atom);
-                *next_atom += 1;
+                let label = Label::atom(next_atom);
+                next_atom += 1;
                 Ok(match term {
                     Term::Var(index) => Opened::Leaf(Labelled {
                         label,

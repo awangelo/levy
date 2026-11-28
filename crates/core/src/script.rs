@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::parse::{ParseError, is_name, parse_with, position};
+use crate::parse::{ParseError, parse_statement, parse_with, position};
 use crate::term::Term;
 
 /// One statement of a script.
@@ -124,26 +124,7 @@ impl Definitions {
     /// Parses a statement, expanding the defined names. Returns `None` for a
     /// statement that holds nothing but blanks and comments.
     pub fn statement(&self, source: &str) -> Result<Option<Statement>, ParseError> {
-        let code = blank_comments(source);
-        if code.trim().is_empty() {
-            return Ok(None);
-        }
-        let Some(sign) = code.find('=') else {
-            return self.parse(&code).map(Statement::Evaluate).map(Some);
-        };
-        let name = code[..sign].trim();
-        if !is_name(name) {
-            return Err(ParseError {
-                offset: code.len() - code.trim_start().len(),
-                message: format!("expected a name before `=`, found `{name}`"),
-            });
-        }
-        let body = sign + 1;
-        let term = self.parse(&code[body..]).map_err(|error| ParseError {
-            offset: error.offset + body,
-            message: error.message,
-        })?;
-        Ok(Some(Statement::Define(name.to_owned(), term)))
+        parse_statement(source, &|name| self.get(name).cloned())
     }
 
     /// Loads a script: defines what it defines, and returns the terms it
@@ -161,23 +142,6 @@ impl Definitions {
         }
         Ok(terms)
     }
-}
-
-/// Replaces every comment by spaces, which keeps all offsets intact.
-fn blank_comments(source: &str) -> String {
-    let mut code = String::with_capacity(source.len());
-    for line in source.split_inclusive('\n') {
-        match line.find("--") {
-            Some(start) => {
-                code.push_str(&line[..start]);
-                let comment = line[start..].trim_end_matches('\n');
-                code.extend(std::iter::repeat_n(' ', comment.len()));
-                code.push_str(&line[start + comment.len()..]);
-            }
-            None => code.push_str(line),
-        }
-    }
-    code
 }
 
 /// Splits a script into statements, each with the number of the line it
@@ -248,6 +212,15 @@ mod tests {
         // What came before the error is defined, what comes after is not.
         let names: Vec<&str> = definitions.iter().map(|(name, _)| name).collect();
         assert_eq!(names, ["id"]);
+        // A statement that ends too early is reported right after its last
+        // token, not on the line of the statement that follows.
+        let error = Definitions::new()
+            .load("id = \\x. x\ntwo = (\\f x. f (f x)\n\n-- next\ntwo id\n")
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "line 2, column 21: expected `)`, found end of input"
+        );
     }
 
     #[test]
@@ -280,9 +253,24 @@ mod tests {
         assert_eq!(error.offset, 8);
         let error = definitions.statement("-- note\ntwo = )").unwrap_err();
         assert_eq!(error.offset, 14);
-        assert!(definitions.statement("a b = c").is_err());
-        assert!(definitions.statement("= c").is_err());
-        assert_eq!(definitions.statement("\n  1x = c").unwrap_err().offset, 3);
+        let error = definitions.statement("two = (x -- open\n\n").unwrap_err();
+        assert_eq!(error.offset, 8);
+        assert_eq!(definitions.statement("\n  1x = c").unwrap_err().offset, 4);
+        // An `=` is reported where it is, unless it follows the one name the
+        // statement starts with.
+        for (source, offset) in [
+            ("a b = c", 4),
+            ("= c", 0),
+            ("\n  1 = c", 5),
+            ("x = y = z", 6),
+        ] {
+            let error = definitions.statement(source).unwrap_err();
+            assert_eq!(error.offset, offset, "{source}");
+            assert_eq!(
+                error.message,
+                "unexpected `=`: a definition is `name = term`"
+            );
+        }
     }
 
     #[test]

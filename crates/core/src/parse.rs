@@ -5,14 +5,21 @@
 //! abstraction ::= ("λ" | "\") name+ "." term
 //! application ::= atom+ abstraction?
 //! atom        ::= name | numeral | "(" term ")"
+//! name        ::= (letter | "_") (letter | numeric | "_" | "'")*
+//! numeral     ::= ("0".."9")+
 //! ```
 //!
-//! A numeral stands for the corresponding Church numeral. `--` starts a
-//! comment that runs to the end of the line.
+//! A letter is any alphabetic character but `λ`, and numeric is any
+//! character Unicode counts as numeric, not only the ASCII digits. A numeral
+//! stands for the corresponding Church numeral, is at most [`MAX_NUMERAL`],
+//! and must not be followed directly by a character a name can hold: `1x` is
+//! an error, not `1 x`. `--` starts a comment that runs to the end of the
+//! line.
 
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::script::Statement;
 use crate::term::Term;
 
 /// The largest numeral literal the parser expands.
@@ -21,7 +28,9 @@ pub const MAX_NUMERAL: u64 = 10_000;
 /// Why a source text is not a term.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParseError {
-    /// Byte offset into the source where the problem was found.
+    /// Byte offset into the source where the problem was found. A source
+    /// that ends too early is reported right after its last token, not after
+    /// the blanks and comments that follow it.
     pub offset: usize,
     /// What was expected or what is wrong, without the place.
     pub message: String,
@@ -49,14 +58,29 @@ pub fn parse_with(
     source: &str,
     definition: &dyn Fn(&str) -> Option<Term>,
 ) -> Result<Term, ParseError> {
-    let mut parser = Parser {
-        tokens: lex(source)?,
-        position: 0,
-        scope: Vec::new(),
-        bound: HashMap::new(),
-        definition,
-    };
-    parser.term()
+    Parser::new(source, definition)?.term()
+}
+
+/// Parses a statement of a script: `name = term` or a term, the names
+/// replaced as [`parse_with`] does. Returns `None` for a source that holds
+/// nothing but blanks and comments.
+pub(crate) fn parse_statement(
+    source: &str,
+    definition: &dyn Fn(&str) -> Option<Term>,
+) -> Result<Option<Statement>, ParseError> {
+    let mut parser = Parser::new(source, definition)?;
+    parser.statement = true;
+    match &parser.tokens[..] {
+        [(_, Token::End)] => Ok(None),
+        [(_, Token::Name(name)), (_, Token::Equals), ..] => {
+            let name = name.clone();
+            parser.position = 2;
+            parser
+                .term()
+                .map(|term| Some(Statement::Define(name, term)))
+        }
+        _ => parser.term().map(|term| Some(Statement::Evaluate(term))),
+    }
 }
 
 /// The line and the column of a byte offset into `source`, both counted
@@ -69,16 +93,11 @@ pub fn position(source: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-/// Whether `text` can be used as a name.
-pub fn is_name(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars.next().is_some_and(is_name_start) && chars.all(is_name_part)
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Token {
     Lambda,
     Dot,
+    Equals,
     Open,
     Close,
     Name(String),
@@ -91,6 +110,7 @@ impl fmt::Display for Token {
         match self {
             Token::Lambda => f.write_str("`λ`"),
             Token::Dot => f.write_str("`.`"),
+            Token::Equals => f.write_str("`=`"),
             Token::Open => f.write_str("`(`"),
             Token::Close => f.write_str("`)`"),
             Token::Name(name) => write!(f, "name `{name}`"),
@@ -110,6 +130,10 @@ fn is_name_part(c: char) -> bool {
 
 fn lex(source: &str) -> Result<Vec<(usize, Token)>, ParseError> {
     let mut tokens = Vec::new();
+    // Where the last token ends. The end of the input is put there, not after
+    // the blanks and comments that follow, which in a script run on to the
+    // line before the next statement.
+    let mut end = 0;
     let mut chars = source.char_indices().peekable();
     while let Some(&(offset, c)) = chars.peek() {
         let token = match c {
@@ -123,10 +147,11 @@ fn lex(source: &str) -> Result<Vec<(usize, Token)>, ParseError> {
             }
             'λ' | '\\' => Token::Lambda,
             '.' => Token::Dot,
+            '=' => Token::Equals,
             '(' => Token::Open,
             ')' => Token::Close,
             _ if c.is_ascii_digit() => {
-                let mut end = offset;
+                end = offset;
                 while let Some((at, c)) = chars.next_if(|&(_, c)| c.is_ascii_digit()) {
                     end = at + c.len_utf8();
                 }
@@ -152,7 +177,7 @@ fn lex(source: &str) -> Result<Vec<(usize, Token)>, ParseError> {
                 continue;
             }
             _ if is_name_start(c) => {
-                let mut end = offset;
+                end = offset;
                 while let Some((at, c)) = chars.next_if(|&(_, c)| is_name_part(c)) {
                     end = at + c.len_utf8();
                 }
@@ -168,8 +193,9 @@ fn lex(source: &str) -> Result<Vec<(usize, Token)>, ParseError> {
         };
         chars.next();
         tokens.push((offset, token));
+        end = offset + c.len_utf8();
     }
-    tokens.push((source.len(), Token::End));
+    tokens.push((end, Token::End));
     Ok(tokens)
 }
 
@@ -217,9 +243,27 @@ struct Parser<'a> {
     /// `scope`, which would take time in proportion to the depth.
     bound: HashMap<String, Vec<usize>>,
     definition: &'a dyn Fn(&str) -> Option<Term>,
+    /// Whether this is a statement, where an `=` out of place may be a
+    /// definition written wrong.
+    statement: bool,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    /// A parser at the first token of `source`.
+    fn new(
+        source: &str,
+        definition: &'a dyn Fn(&str) -> Option<Term>,
+    ) -> Result<Parser<'a>, ParseError> {
+        Ok(Parser {
+            tokens: lex(source)?,
+            position: 0,
+            scope: Vec::new(),
+            bound: HashMap::new(),
+            definition,
+            statement: false,
+        })
+    }
+
     fn peek(&self) -> &Token {
         &self.tokens[self.position].1
     }
@@ -268,6 +312,16 @@ impl Parser<'_> {
                 Token::Numeral(value) => {
                     self.advance();
                     group.apply(Term::church(value));
+                }
+                // The `=` of a definition is read before its term, so any
+                // `=` met here is out of place.
+                Token::Equals => {
+                    let message = if self.statement {
+                        "unexpected `=`: a definition is `name = term`"
+                    } else {
+                        "unexpected `=`"
+                    };
+                    return Err(self.error(message.to_owned()));
                 }
                 token => {
                     // Nothing here goes on with the group, so it is complete.
@@ -489,11 +543,11 @@ mod tests {
 
     #[test]
     fn recognizes_names() {
-        for name in ["x", "x1", "_tmp", "f'", "número"] {
-            assert!(is_name(name), "{name}");
+        for name in ["x", "x1", "x²", "_tmp", "f'", "número"] {
+            assert_eq!(parse(name), Ok(Term::free(name)), "{name}");
         }
-        for text in ["", "1x", "a b", "λ", "x.y", "'"] {
-            assert!(!is_name(text), "{text}");
+        for text in ["", "1x", "a b", "λ", "x.y", "'", "x=y"] {
+            assert_ne!(parse(text), Ok(Term::free(text)), "{text}");
         }
     }
 
@@ -504,5 +558,17 @@ mod tests {
         assert_eq!(parse("x )").unwrap_err().offset, 2);
         assert_eq!(parse("x $").unwrap_err().offset, 2);
         assert!(parse("").is_err());
+        // The end of the input is right after the last token, before the
+        // blanks and comments that follow it.
+        assert_eq!(parse("(x -- open\n\n").unwrap_err().offset, 2);
+        assert_eq!(parse("x λ \n").unwrap_err().offset, 4);
+        assert_eq!(parse("  -- nothing\n").unwrap_err().offset, 0);
+        // A term holds no `=`. Only a statement could be a definition, so
+        // only there does the message say what one looks like.
+        let error = parse("x = y").unwrap_err();
+        assert_eq!(
+            (error.offset, error.message.as_str()),
+            (2, "unexpected `=`")
+        );
     }
 }

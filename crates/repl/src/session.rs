@@ -802,10 +802,11 @@ mod tests {
         let outcome = session.load(path, &mut transcript);
         let lines = transcript.0;
         assert!(outcome.failed);
-        // The error is on the second line of the statement, past its end.
+        // The error is on the second line of the statement, right after its
+        // last token.
         assert_eq!(
             lines[0],
-            format!("{path}:4:1: error: expected `)`, found end of input")
+            format!("{path}:3:5: error: expected `)`, found end of input")
         );
         assert_eq!(
             lines[1],
