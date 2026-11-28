@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use levy_core::net::{Kind, Net, NodeId};
 use levy_core::term::Nodes;
-use levy_core::{Definitions, Halt, Machine, OnBeta, Rule};
+use levy_core::{Definitions, Halt, Machine, Rule};
 use serde::Serialize;
 
 use crate::layout::{Diagram, layout};
@@ -115,6 +115,15 @@ pub struct Frame {
     pub error: Option<String>,
 }
 
+/// What a run of interactions does once it has fired a beta.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnBeta {
+    /// It fires on, as far as it is allowed.
+    Continue,
+    /// It fires nothing more.
+    Stop,
+}
+
 struct Checkpoint {
     machine: Arc<Machine>,
     /// Operations from the previous checkpoint to this one. Empty at the oldest.
@@ -195,7 +204,7 @@ impl Stepper {
         // Every state the stepper keeps stands in front of the pair it
         // rewrites next, and so must the first. If that pair is out of
         // reach, there is nothing to step through.
-        match machine.advance(0, OnBeta::Continue, SEARCH_FUEL) {
+        match machine.advance(0, SEARCH_FUEL) {
             Ok(_) | Err(Halt::OutOfFuel) => {}
             Err(halt) => return Err(halt.to_string()),
         }
@@ -428,7 +437,7 @@ fn run(machine: &mut Machine, interactions: u64, on_beta: OnBeta) -> Result<Opti
         if machine.next().is_none() {
             break;
         }
-        let Some(rule) = machine.advance(1, OnBeta::Continue, SEARCH_FUEL)? else {
+        let Some(rule) = machine.advance(1, SEARCH_FUEL)? else {
             break;
         };
         last = Some(rule);

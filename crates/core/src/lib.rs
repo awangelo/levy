@@ -34,7 +34,7 @@ pub mod term;
 pub mod translate;
 mod walk;
 
-pub use machine::{Halt, Machine, OnBeta, Redex, Stats};
+pub use machine::{Halt, Machine, Redex, Stats};
 pub use parse::{ParseError, parse, parse_with};
 pub use rules::Rule;
 pub use script::{Definitions, ScriptError, Statement};

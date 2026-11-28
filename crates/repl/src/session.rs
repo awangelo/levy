@@ -8,9 +8,7 @@ use levy_core::parse::{MAX_NUMERAL, position};
 use levy_core::reference::{self, GaveUp};
 use levy_core::script::statements;
 use levy_core::term::Nodes;
-use levy_core::{
-    Definitions, Halt, Machine, OnBeta, ParseError, Rule, ScriptError, Statement, Term,
-};
+use levy_core::{Definitions, Halt, Machine, ParseError, Rule, ScriptError, Statement, Term};
 
 use crate::dot::to_dot;
 
@@ -272,7 +270,7 @@ impl Session {
                 out.line(&format!("stopped after {TRACE_LIMIT} β-steps"));
                 return Ok(());
             }
-            match machine.advance_unless(1, OnBeta::Continue, left, &|| self.interrupted()) {
+            match machine.advance_unless(1, left, &|| self.interrupted()) {
                 Ok(None) => break None,
                 Ok(Some(Rule::Beta)) => {
                     shown += 1;

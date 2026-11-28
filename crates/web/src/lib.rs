@@ -7,10 +7,10 @@
 mod layout;
 pub mod stepper;
 
-use levy_core::{Halt, OnBeta, Rule};
+use levy_core::{Halt, Rule};
 use wasm_bindgen::prelude::*;
 
-use stepper::Stepper;
+use stepper::{OnBeta, Stepper};
 
 /// A reduction in progress.
 #[wasm_bindgen]
