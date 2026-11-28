@@ -35,8 +35,7 @@ impl Session {
 
     /// Fires up to `interactions` interactions in one go, stopping after the
     /// first beta among them if `until_beta`. Returns the name of the rule
-    /// fired last, or nothing if none fired: the net is in normal form, or
-    /// its next interaction is out of reach, and the frame says which.
+    /// fired last, or nothing when [`Stepper::advance`] returns `None`.
     pub fn run(&mut self, interactions: u32, until_beta: bool) -> Result<Option<String>, JsError> {
         let on_beta = if until_beta {
             OnBeta::Stop

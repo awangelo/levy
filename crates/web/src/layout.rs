@@ -70,10 +70,9 @@ pub fn layout(net: &Net) -> Diagram {
     for &(column, row) in planner.placed.iter().flatten() {
         taken.entry(row).or_default().push(column);
     }
-    // The first to come takes a contested place, so they come in the order
-    // of the ports they plug, as the stepper names them. The order in which
-    // the net holds them depends on when garbage was collected, and the
-    // picture should not.
+    // The first eraser placed wins a contested spot, so erasers are placed in
+    // the order of the ports they plug, which does not depend on when garbage
+    // was collected.
     let mut erasers: Vec<(NodeId, Option<Port>)> = net
         .nodes()
         .filter(|&(_, kind)| kind == Kind::Eraser)
@@ -213,8 +212,7 @@ impl Planner<'_> {
     /// it that is not placed yet, but for erasers: [`layout`] hangs those
     /// beside what they plug once everything else is placed.
     ///
-    /// A net can be as deep as it is large, so the nodes whose subtrees are
-    /// under way are kept in a list, not in recursive calls.
+    /// Iterative, since a net can be as deep as it is large.
     fn place(&mut self, node: NodeId, entered: u8, row: u32) {
         // A node is claimed before its subtree is placed, so that cycles
         // stop there.

@@ -21,10 +21,8 @@ use crate::term::Term;
 /// Why a walk stopped before producing a term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Halt {
-    /// The allowance of work ran out. The machine can be resumed, but when
-    /// [`normalize`](crate::machine::Machine::normalize) was only reading
-    /// the result of a finished reduction, there is nothing to resume: it
-    /// reads the result from the start every time.
+    /// The allowance of work ran out. The machine can be resumed, except
+    /// after normal form: see [`normalize`](crate::machine::Machine::normalize).
     OutOfFuel,
     /// The caller asked the walk to stop. The machine can be resumed, as
     /// after [`OutOfFuel`](Halt::OutOfFuel).
@@ -220,10 +218,9 @@ impl<'a, P: Policy> Walker<'a, P> {
 
     /// Reads the term from where the walk stands.
     ///
-    /// The term can be nested deeper than any call stack, so what is left to
-    /// do is kept in a list, not in recursive calls. That list is also what
-    /// lets a walk that stopped be taken up again: a stop leaves the state in
-    /// front of the node it happened at.
+    /// What is left to do is kept on an explicit stack, which is also what
+    /// lets a stopped walk resume: a stop leaves the state at the node it
+    /// happened at.
     pub(crate) fn term(&mut self) -> Result<Term, Stop> {
         loop {
             let head = self.head()?;

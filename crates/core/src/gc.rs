@@ -11,12 +11,11 @@
 //!
 //! A collection can run between any two interactions: when the net has
 //! grown enough, or whenever it is asked for. What a reduction reports must
-//! not depend on when. The erasers a collection plugs ports with are
-//! numbered apart from other nodes, so that the serials of the nodes the
-//! reduction makes come out the same, and they are not counted as collected
-//! when a later collection removes them. Their own serials do depend on
-//! when they were put in, so an eraser is best told apart by the port it
-//! plugs.
+//! not depend on when. So the erasers a collection adds get serials from a
+//! separate counter, leaving the serials of other nodes unchanged, and are
+//! not counted when a later collection removes them. Their own serials do
+//! depend on when collections ran, so an eraser is best identified by the
+//! port it plugs.
 
 use crate::net::{Kind, Net, NodeId, Port};
 
@@ -50,12 +49,8 @@ pub(crate) fn reachable(net: &Net) -> Vec<bool> {
     reached
 }
 
-/// Removes everything a reading from the root cannot reach and returns the
-/// number of nodes removed.
-///
-/// The erasers that an earlier collection plugged open ports with are not
-/// counted. How many of those there are depends on when the collections ran,
-/// and the count should depend on the reduction alone.
+/// Removes everything unreachable from the root and returns the number of
+/// nodes removed, not counting erasers an earlier collection added.
 pub(crate) fn collect(net: &mut Net) -> usize {
     let reached = reachable(net);
     // An eraser is no part of any reading: it lives as long as what it plugs.

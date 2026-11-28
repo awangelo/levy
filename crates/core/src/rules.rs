@@ -113,9 +113,8 @@ fn beta(net: &mut Net, app: NodeId, lam: NodeId) {
     net.transfer(app.port(slot::RESULT), above.principal());
     net.transfer(lam.port(slot::BODY), above.port(slot::INSIDE));
     // An argument that an eraser waits for gets its delimiter all the same,
-    // though both are garbage from here on. The eraser may be one that a
-    // collection put in, and a reduction must make the same nodes whenever
-    // its garbage is collected.
+    // though both are garbage from here on. Skipping it would make the nodes
+    // created depend on whether a collection put the eraser there.
     let below = net.add(scope);
     net.transfer(app.port(slot::ARG), below.principal());
     net.transfer(lam.port(slot::VAR), below.port(slot::INSIDE));

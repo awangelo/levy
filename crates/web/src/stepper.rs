@@ -108,8 +108,8 @@ pub struct Frame {
     /// interaction is out of reach: `normal` tells which.
     pub next: Option<NextView>,
     /// Whether the net is in normal form. With neither this nor `next`, the
-    /// stepper stops: it has looked as far as it looks for an interaction,
-    /// or for the end of the term, and has found neither.
+    /// stepper has given up: the next interaction, or the end of the term,
+    /// lies further than `SEARCH_FUEL` can walk.
     pub normal: bool,
     /// Whether stepping back is possible.
     pub can_go_back: bool,
@@ -381,9 +381,8 @@ impl Stepper {
         } else {
             Diagram::default()
         };
-        // The places the net holds its nodes in depend on when garbage was
-        // collected, and the picture should not. So the nodes are listed by
-        // their identifiers, and each wire starts at its lower end.
+        // Node indices depend on when garbage was collected, so the picture
+        // lists nodes by identifier and starts each wire at its lower end.
         let mut nodes: Vec<NodeView> = diagram
             .placements
             .iter()
@@ -511,10 +510,9 @@ fn split(stretch: &[u64], interactions: u64) -> (Vec<u64>, Vec<u64>) {
 /// The identifier of a node in the picture, the same in every frame the
 /// node is in.
 ///
-/// For most nodes that is their serial. An eraser is named after the port
-/// it plugs instead: when exactly garbage is removed, and erasers are put
-/// where it was, depends on how the reduction is driven, and the picture
-/// should not.
+/// For most nodes that is their serial. An eraser's serial depends on when
+/// collections ran (see [`levy_core::gc`]), so it is named after the port it
+/// plugs instead.
 fn id(net: &Net, node: NodeId) -> u64 {
     match (net.kind(node), net.try_peer(node.principal())) {
         (Kind::Eraser, Some(plugged)) => {

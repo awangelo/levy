@@ -254,9 +254,8 @@ impl Net {
     /// Adds an eraser on `port`, which was left open when what it led to
     /// was removed.
     ///
-    /// Such an eraser is numbered apart from the other nodes. Garbage can be
-    /// removed sooner or later, and this keeps the serials of the nodes a
-    /// reduction creates the same either way.
+    /// Its serial comes from a separate counter, so collections leave the
+    /// serials of other nodes unchanged (see [`gc`](crate::gc)).
     pub(crate) fn plug(&mut self, port: Port) -> NodeId {
         let serial = self.next_plug_serial;
         self.next_plug_serial += 1;

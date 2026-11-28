@@ -35,10 +35,9 @@ pub struct Stats {
     pub commutations: u64,
     /// Delimiters that vanished at the root or at a free variable.
     pub dissolutions: u64,
-    /// Nodes removed as garbage. The count leaves out the erasers that a
-    /// collection puts on the ports it cuts: how many of those there are
-    /// depends on when collections ran, and the count must not. So a
-    /// collection can remove more nodes than it adds to this.
+    /// Nodes removed as garbage, not counting the erasers that collections
+    /// add (see [`gc`]). A collection can therefore remove more
+    /// nodes than it adds here.
     pub collected: u64,
 }
 
@@ -154,17 +153,15 @@ impl Machine {
 
     /// Reduces to normal form and returns it.
     ///
-    /// `fuel` bounds the work: every node of the net the walk comes to costs
-    /// one unit, whether it is rewritten there or only passed. A normal form
-    /// of `n` nodes therefore needs at least `n` units. A unit stands for
-    /// about the same time and memory everywhere but where scopes nest
-    /// deeply: passing a stack of delimiters closes or opens a scope for each
-    /// delimiter in it, and closing or opening a scope moves the scopes
-    /// inside it. When the fuel runs out the call returns
-    /// [`Halt::OutOfFuel`], and a later call takes up the reduction where
-    /// this one stopped. Once [`is_normal`](Machine::is_normal) holds, there
-    /// is no reduction left to take up, and each call reads the result from
-    /// the start, so its fuel must cover the whole result.
+    /// `fuel` bounds the work: every node of the net the walk visits costs
+    /// one unit, whether it is rewritten there or only passed, so a normal
+    /// form of `n` nodes needs at least `n` units. A unit takes about the
+    /// same time and memory everywhere except where scopes nest thousands
+    /// deep. When the fuel runs out the call returns [`Halt::OutOfFuel`],
+    /// and a later call resumes the reduction. Once
+    /// [`is_normal`](Machine::is_normal) holds there is nothing to resume:
+    /// each call reads the result from the start, so its fuel must cover the
+    /// whole result.
     pub fn normalize(&mut self, fuel: u64) -> Result<Term, Halt> {
         self.normalize_unless(fuel, &|| false)
     }
@@ -316,9 +313,7 @@ impl Machine {
     }
 
     /// Removes the nodes the result no longer depends on and returns how
-    /// many there were, not counting the erasers an earlier collection
-    /// plugged open ports with: their number depends on when collections
-    /// ran, and the count should depend on the reduction alone.
+    /// many there were, counted as in [`Stats::collected`].
     pub fn collect(&mut self) -> usize {
         let removed = gc::collect(&mut self.net);
         self.stats.collected += removed as u64;

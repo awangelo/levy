@@ -51,9 +51,6 @@ enum Job<'a> {
 
 impl Builder {
     /// Builds `term` and attaches it to `parent`.
-    ///
-    /// A term can be nested deeper than any call stack, so the work left is
-    /// kept in a list, not in recursive calls.
     fn build(&mut self, term: &Term, parent: Port) -> Result<(), UnboundIndex> {
         let mut jobs = vec![Job::Build(term, parent)];
         while let Some(job) = jobs.pop() {

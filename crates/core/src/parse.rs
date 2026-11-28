@@ -292,9 +292,6 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses a term that runs to the end of the source.
-    ///
-    /// Source can be nested deeper than any call stack, so the groups that
-    /// are still open are kept in a list, not in recursive calls.
     fn term(&mut self) -> Result<Term, ParseError> {
         let mut outer: Vec<Group> = Vec::new();
         let mut group = Group::new(Enclosure::Source);
