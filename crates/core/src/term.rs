@@ -514,11 +514,13 @@ mod tests {
 
     #[test]
     fn many_binders_of_one_name_get_numbers_in_order() {
-        let term = (0..3_000).fold(Term::Var(0), |body, _| Term::lam("y", body));
+        // A hundred thousand binders of one name. Trying every number from 1
+        // for each of them would take minutes.
+        let term = (0..100_000).fold(Term::Var(0), |body, _| Term::lam("y", body));
         let text = term.to_string();
         assert!(text.starts_with("λy y1 y2 y3 "), "{}", &text[..40]);
         assert!(
-            text.ends_with(" y2998 y2999. y2999"),
+            text.ends_with(" y99998 y99999. y99999"),
             "{}",
             &text[text.len() - 40..]
         );
