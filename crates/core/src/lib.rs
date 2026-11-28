@@ -35,9 +35,9 @@ pub mod translate;
 mod walk;
 
 pub use machine::{Halt, Machine, Redex, Stats};
-pub use parse::{ParseError, parse, parse_with};
+pub use parse::{ParseError, Statement, parse, parse_with};
 pub use rules::Rule;
-pub use script::{Definitions, ScriptError, Statement};
+pub use script::{Definitions, ScriptError};
 pub use term::Term;
 pub use translate::UnboundIndex;
 

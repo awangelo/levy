@@ -1,6 +1,7 @@
 //! Parser for the surface syntax.
 //!
 //! ```text
+//! statement   ::= name "=" term | term
 //! term        ::= abstraction | application
 //! abstraction ::= ("λ" | "\") name+ "." term
 //! application ::= atom+ abstraction?
@@ -19,11 +20,19 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::script::Statement;
 use crate::term::Term;
 
 /// The largest numeral literal the parser expands.
 pub const MAX_NUMERAL: u64 = 10_000;
+
+/// One statement of a script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Statement {
+    /// `name = term`: the name stands for the term from here on.
+    Define(String, Term),
+    /// A term to reduce.
+    Evaluate(Term),
+}
 
 /// Why a source text is not a term.
 #[derive(Clone, Debug, PartialEq, Eq)]

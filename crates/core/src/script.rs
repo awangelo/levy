@@ -1,9 +1,5 @@
 //! Scripts: statements that define names or ask for a term to be evaluated.
 //!
-//! ```text
-//! statement ::= name "=" term | term
-//! ```
-//!
 //! A definition gives a name to a term. The name stands for that term in
 //! every statement that follows, wherever no binder captures it. Definitions
 //! are expanded when a term is parsed, so they cannot refer to themselves:
@@ -12,17 +8,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::parse::{ParseError, parse_statement, parse_with, position};
+use crate::parse::{ParseError, Statement, parse_statement, parse_with, position};
 use crate::term::Term;
-
-/// One statement of a script.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Statement {
-    /// `name = term`: the name stands for the term from here on.
-    Define(String, Term),
-    /// A term to reduce.
-    Evaluate(Term),
-}
 
 /// Why a script cannot be run: one of its statements is not one.
 #[derive(Clone, Debug, PartialEq, Eq)]
