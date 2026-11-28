@@ -8,7 +8,28 @@ const MARGIN = 32;
 const MAX_DRAWN = 700; // nets with more nodes are not drawn
 const SLICE = 12; // milliseconds a run works before it lets the page breathe
 
-const RADIUS = { root: 4, lam: 15, app: 15, fan: 15, delim: 13, eraser: 8, free: 14 };
+// How each kind of node is drawn around its centre: a circle of radius `r`,
+// the path `d`, or for a free variable a pill `height` high and `width` wide,
+// or a little wider for a name of three letters. `port` is how far from the
+// centre the marker of the principal port goes, so that it sits on the rim.
+// A path has that port at its top, and is turned so that the top faces what
+// the port is wired to. The legend in index.html copies these shapes.
+//
+// The layout keeps an eraser half a COLUMN (27) from any node in its row, and
+// an eraser reaches 9 from its centre, its outline included. So the others
+// keep within 18 sideways, outline included, all but a fan turned on its
+// side, whose corner reaches 19 and can just touch an eraser; and the height
+// of a stack of delimiters is written low enough to pass under one.
+const SHAPES = {
+  root: { r: 4, port: 4 },
+  lam: { r: 15, port: 15 },
+  app: { r: 15, port: 15 },
+  fan: { d: "M0,-16 L15,10 L-15,10 Z", port: 15 },
+  // Half a disc of radius 14, centred 6 below: its dome reaches 8 above.
+  delim: { d: "M-14,6 A14,14 0 0 1 14,6 Z", port: 8 },
+  eraser: { r: 8, port: 8 },
+  free: { height: 24, width: 28, port: 14 },
+};
 
 const RULES = {
   beta: ["β", "an application meets its abstraction. Both vanish, and two delimiters mark the scope the abstraction used to bind."],
@@ -151,8 +172,11 @@ function describe(node) {
   }
 }
 
+// A name of at most three letters, counted as characters, not as the
+// UTF-16 units of `length`, which would cut some letters in two.
 function short(label) {
-  return label.length > 3 ? `${label.slice(0, 2)}…` : label;
+  const letters = Array.from(label);
+  return letters.length > 3 ? `${letters.slice(0, 2).join("")}…` : label;
 }
 
 // Builds the SVG group of one node. Fans and delimiters get a part that is
@@ -164,38 +188,41 @@ function buildNode(node, isNext) {
   let text = "";
   switch (node.kind) {
     case "lam":
-      svg("circle", { class: "shape", r: RADIUS.lam }, group);
+      svg("circle", { class: "shape", r: SHAPES.lam.r }, group);
       text = `λ${short(node.label)}`;
       break;
     case "app":
-      svg("circle", { class: "shape", r: RADIUS.app }, group);
+      svg("circle", { class: "shape", r: SHAPES.app.r }, group);
       text = "@";
       break;
     case "fan":
       turning = svg("g", {}, group);
-      svg("path", { class: "shape", d: "M0,-16 L15,10 L-15,10 Z", "stroke-linejoin": "round" }, turning);
+      svg("path", { class: "shape", d: SHAPES.fan.d, "stroke-linejoin": "round" }, turning);
       text = String(node.level);
       break;
     case "delim":
       turning = svg("g", {}, group);
-      svg("path", { class: "shape", d: "M-14,6 A14,14 0 0 1 14,6 Z", "stroke-linejoin": "round" }, turning);
+      svg("path", { class: "shape", d: SHAPES.delim.d, "stroke-linejoin": "round" }, turning);
       text = String(node.level);
       break;
     case "eraser":
-      svg("circle", { class: "shape", r: RADIUS.eraser }, group);
+      svg("circle", { class: "shape", r: SHAPES.eraser.r }, group);
       text = "×";
       break;
     case "free": {
-      const width = Math.max(28, 9 * node.label.length + 12);
-      svg("rect", { class: "shape", x: -width / 2, y: -12, width, height: 24, rx: 12 }, group);
-      text = node.label;
+      // Long names are cut short, as those of abstractions are, so that the
+      // pill stays within the width of the other shapes.
+      text = short(node.label);
+      const { height } = SHAPES.free;
+      const width = Math.max(SHAPES.free.width, 7 * Array.from(text).length + 12);
+      svg("rect", { class: "shape", x: -width / 2, y: -height / 2, width, height, rx: height / 2 }, group);
       break;
     }
     default:
-      svg("circle", { class: "shape", r: RADIUS.root }, group);
+      svg("circle", { class: "shape", r: SHAPES.root.r }, group);
   }
   if (text) svg("text", {}, group).textContent = text;
-  if (node.height > 1) svg("text", { class: "height", x: 16, y: 9 }, group).textContent = `×${node.height}`;
+  if (node.height > 1) svg("text", { class: "height", x: 16, y: 15 }, group).textContent = `×${node.height}`;
   return { id: node.id, kind: node.kind, group, turning, faces: null };
 }
 
@@ -228,12 +255,13 @@ function route(wire, a, b) {
   return { d: `M${a.x},${a.y} Q${bend.x},${bend.y} ${b.x},${b.y}`, bend };
 }
 
-// Puts the marker of a principal port on the rim of its node, on the wire.
-function placeDot(dot, from, towards, radius) {
+// Puts the marker of a principal port on the wire, `distance` from the centre
+// of its node, where the wire crosses the rim.
+function placeDot(dot, from, towards, distance) {
   if (!dot) return;
   const length = Math.hypot(towards.x - from.x, towards.y - from.y) || 1;
-  dot.setAttribute("cx", from.x + ((towards.x - from.x) / length) * radius);
-  dot.setAttribute("cy", from.y + ((towards.y - from.y) / length) * radius);
+  dot.setAttribute("cx", from.x + ((towards.x - from.x) / length) * distance);
+  dot.setAttribute("cy", from.y + ((towards.y - from.y) / length) * distance);
 }
 
 // Moves every element to the given positions.
@@ -252,8 +280,8 @@ function place(at) {
     const b = at.get(wire.b);
     const { d, bend } = route(wire, a, b);
     wire.path.setAttribute("d", d);
-    placeDot(wire.dotA, a, bend ?? b, RADIUS[wire.kindA]);
-    placeDot(wire.dotB, b, bend ?? a, RADIUS[wire.kindB]);
+    placeDot(wire.dotA, a, bend ?? b, SHAPES[wire.kindA].port);
+    placeDot(wire.dotB, b, bend ?? a, SHAPES[wire.kindB].port);
   }
 }
 
@@ -558,8 +586,12 @@ function stop() {
   show(false, null);
 }
 
+// Plays, or pauses if playing. A run sets `timer` too, but the button still
+// reads Play then, so it ends the run and plays on from there.
 function play() {
-  if (timer !== null) return stop();
+  const playing = timer !== null && !run;
+  stop();
+  if (playing || !session || !frame?.next) return;
   ui.play.textContent = "Pause";
   const turn = () => {
     const rule = step();
