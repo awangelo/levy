@@ -330,12 +330,12 @@ impl<'a, P: Policy> Walker<'a, P> {
                     context.take_branch(level, branch);
                     node.principal()
                 }
-                (Kind::Delim { level, count }, slot::PRINCIPAL) => {
-                    context.enter_scopes(level, count);
+                (Kind::Delim { level, height }, slot::PRINCIPAL) => {
+                    context.enter_scopes(level, height);
                     node.port(slot::INSIDE)
                 }
-                (Kind::Delim { level, count }, _) => {
-                    context.leave_scopes(level, count);
+                (Kind::Delim { level, height }, _) => {
+                    context.leave_scopes(level, height);
                     node.principal()
                 }
                 (Kind::Lam { .. }, _) => {

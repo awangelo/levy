@@ -142,11 +142,11 @@ enum Stacked {
 }
 
 /// A point to come back to, as returned by [`Context::mark`].
-pub type Mark = usize;
+pub(crate) type Mark = usize;
 
 /// The memory of a walk. Scopes that were never touched are implicit.
 #[derive(Clone, Debug, Default)]
-pub struct Context {
+pub(crate) struct Context {
     /// The open scopes, outermost first, as indices into `scopes`: level `n`
     /// is `n` places from the end.
     open: Vec<u32>,
@@ -171,12 +171,12 @@ fn index(value: usize) -> u32 {
 impl Context {
     /// The point the context has reached, to [`restore`](Context::restore)
     /// later.
-    pub fn mark(&self) -> Mark {
+    pub(crate) fn mark(&self) -> Mark {
         self.forgotten + self.trail.len()
     }
 
     /// Takes back every change made since `mark`.
-    pub fn restore(&mut self, mark: Mark) {
+    pub(crate) fn restore(&mut self, mark: Mark) {
         let keep = mark
             .checked_sub(self.forgotten)
             .expect("the mark was not forgotten");
@@ -187,7 +187,7 @@ impl Context {
     }
 
     /// The bytes a copy of the context takes.
-    pub fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         self.open.len() * size_of::<u32>()
             + self.scopes.len() * size_of::<Scope>()
             + self.stacks.cells.len() * size_of::<Cell>()
@@ -196,7 +196,7 @@ impl Context {
     }
 
     /// Gives up the means to restore any mark taken so far.
-    pub fn forget(&mut self) {
+    pub(crate) fn forget(&mut self) {
         self.forgotten += self.trail.len();
         self.trail.clear();
         self.stacked.clear();
@@ -302,7 +302,7 @@ impl Context {
 
     /// Opens a fresh innermost scope for the body of an abstraction that has
     /// `binder` abstractions around it.
-    pub fn enter_abstraction(&mut self, binder: usize) {
+    pub(crate) fn enter_abstraction(&mut self, binder: usize) {
         self.open.push(index(self.scopes.len()));
         self.scopes.push(Scope {
             binder: index(binder),
@@ -313,14 +313,14 @@ impl Context {
 
     /// The abstraction whose body is the innermost scope, if that scope was
     /// opened by one.
-    pub fn binder(&self) -> Option<usize> {
+    pub(crate) fn binder(&self) -> Option<usize> {
         let scope = *self.open.last()? as usize;
         let binder = self.scopes[scope].binder;
         (binder != NONE).then_some(binder as usize)
     }
 
     /// Records the branch by which the walk came into a fan of this level.
-    pub fn take_branch(&mut self, level: u32, branch: u8) {
+    pub(crate) fn take_branch(&mut self, level: u32, branch: u8) {
         let at = self.reach(level, 0);
         let scope = self.open[at] as usize;
         self.stacks
@@ -329,7 +329,7 @@ impl Context {
     }
 
     /// Recalls the branch recorded last at this level, if there is one.
-    pub fn recall_branch(&mut self, level: u32) -> Option<u8> {
+    pub(crate) fn recall_branch(&mut self, level: u32) -> Option<u8> {
         let at = self.open.len().checked_sub(level as usize + 1)?;
         let scope = self.open[at] as usize;
         let branch = self.stacks.pop(&mut self.scopes[scope].branches)? as u8;
@@ -337,11 +337,11 @@ impl Context {
         Some(branch)
     }
 
-    /// Closes `count` scopes in a row at this level, as a stack of that many
+    /// Closes `height` scopes in a row at this level, as a stack of that many
     /// delimiters does: the one at the level and those around it, each
     /// suspended in the one around it.
-    pub fn leave_scopes(&mut self, level: u32, count: u32) {
-        match count {
+    pub(crate) fn leave_scopes(&mut self, level: u32, height: u32) {
+        match height {
             0 => {}
             // Most stacks are one delimiter high, and one scope is quicker to
             // close on its own.
@@ -355,30 +355,30 @@ impl Context {
             _ => {
                 // The scope that takes the outermost of them must be open
                 // too.
-                let at = self.reach(level, count);
-                let first = at + 1 - count as usize;
+                let at = self.reach(level, height);
+                let first = at + 1 - height as usize;
                 for at in (first..=at).rev() {
                     let around = self.open[at - 1] as usize;
                     let scope = self.open[at];
                     self.stacks.push(&mut self.scopes[around].suspended, scope);
                 }
                 self.open.drain(first..=at);
-                self.stack(Stacked::Leave {
+                self.log_stacked(Stacked::Leave {
                     first: index(first),
-                    height: count,
+                    height,
                 });
             }
         }
     }
 
-    /// Reopens `count` scopes in a row at this level, each the one suspended
+    /// Reopens `height` scopes in a row at this level, each the one suspended
     /// last in the scope before it, or a fresh one.
-    pub fn enter_scopes(&mut self, level: u32, count: u32) {
-        if count == 0 {
+    pub(crate) fn enter_scopes(&mut self, level: u32, height: u32) {
+        if height == 0 {
             return;
         }
         let at = self.reach(level, 0);
-        if count == 1 {
+        if height == 1 {
             // As for leaving: one scope is quicker to open on its own.
             let around = self.open[at] as usize;
             let (scope, resumed) = match self.stacks.pop(&mut self.scopes[around].suspended) {
@@ -389,11 +389,10 @@ impl Context {
             self.trail.push(Undo::Enter(index(at), resumed));
             return;
         }
-        let height = count as usize;
         self.open
-            .splice(at + 1..at + 1, std::iter::repeat_n(NONE, height));
+            .splice(at + 1..at + 1, std::iter::repeat_n(NONE, height as usize));
         let mut resumed = 0;
-        for at in at + 1..=at + height {
+        for at in at + 1..=at + height as usize {
             let around = self.open[at - 1] as usize;
             self.open[at] = match self.stacks.pop(&mut self.scopes[around].suspended) {
                 Some(scope) => {
@@ -403,15 +402,15 @@ impl Context {
                 None => self.fresh(),
             };
         }
-        self.stack(Stacked::Enter {
+        self.log_stacked(Stacked::Enter {
             at: index(at),
-            height: count,
+            height,
             resumed,
         });
     }
 
     /// Logs a change to several scopes in a row.
-    fn stack(&mut self, stacked: Stacked) {
+    fn log_stacked(&mut self, stacked: Stacked) {
         self.stacked.push(stacked);
         self.trail.push(Undo::Stacked);
     }
@@ -439,13 +438,13 @@ mod tests {
             self
         }
 
-        fn leave(mut self, level: u32, count: u32) -> Context {
-            self.leave_scopes(level, count);
+        fn leave(mut self, level: u32, height: u32) -> Context {
+            self.leave_scopes(level, height);
             self
         }
 
-        fn enter(mut self, level: u32, count: u32) -> Context {
-            self.enter_scopes(level, count);
+        fn enter(mut self, level: u32, height: u32) -> Context {
+            self.enter_scopes(level, height);
             self
         }
 

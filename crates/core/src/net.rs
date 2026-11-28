@@ -88,14 +88,14 @@ pub enum Kind {
     },
     /// A delimiter, which marks the border of a scope. Ports: outside, inside.
     ///
-    /// One node stands for `count` delimiters of the same level stacked on
+    /// One node stands for `height` delimiters of the same level stacked on
     /// each other, that is, for the borders of that many nested scopes.
     Delim {
         /// How many scopes lie between the delimiter and the scope it
         /// borders.
         level: u32,
         /// The height of the stack.
-        count: u32,
+        height: u32,
     },
     /// A plug for a port nothing uses. Ports: the unused side.
     Eraser,
@@ -198,7 +198,7 @@ impl Net {
 
     /// The number of places for nodes the net holds, in use or not. Every
     /// node's index is below it.
-    pub fn slots(&self) -> usize {
+    pub fn places(&self) -> usize {
         self.cells.len()
     }
 
@@ -210,7 +210,7 @@ impl Net {
 
     /// Gives up the unused places at the end of the net, so that a net that
     /// was large once does not stay large.
-    pub fn trim(&mut self) {
+    pub(crate) fn trim(&mut self) {
         let used = self
             .cells
             .iter()
@@ -258,7 +258,7 @@ impl Net {
     /// Such an eraser is numbered apart from the other nodes. Garbage can be
     /// removed sooner or later, and this keeps the serials of the nodes a
     /// reduction creates the same either way.
-    pub fn plug(&mut self, port: Port) -> NodeId {
+    pub(crate) fn plug(&mut self, port: Port) -> NodeId {
         let serial = self.next_plug_serial;
         self.next_plug_serial += 1;
         let eraser = self.insert(Kind::Eraser, serial);
@@ -267,7 +267,7 @@ impl Net {
     }
 
     /// Whether the node is an eraser that [`plug`](Net::plug) added.
-    pub fn is_plug(&self, id: NodeId) -> bool {
+    pub(crate) fn is_plug(&self, id: NodeId) -> bool {
         self.serial(id) >= PLUG_SERIALS
     }
 
@@ -289,7 +289,7 @@ impl Net {
 
     /// Removes a node. Ports that were linked to it are left dangling, so the
     /// caller must have rewired them already.
-    pub fn remove(&mut self, id: NodeId) {
+    pub(crate) fn remove(&mut self, id: NodeId) {
         let cell = self.cells[id.index()].take();
         assert!(cell.is_some(), "node {id:?} was already removed");
         self.vacant.push(id);
@@ -313,7 +313,7 @@ impl Net {
     }
 
     /// Changes what a node is. The new kind must have as many ports.
-    pub fn set_kind(&mut self, id: NodeId, kind: Kind) {
+    pub(crate) fn set_kind(&mut self, id: NodeId, kind: Kind) {
         let node = self.node_mut(id);
         assert_eq!(node.kind.ports(), kind.ports(), "a node keeps its ports");
         node.kind = kind;
@@ -333,15 +333,15 @@ impl Net {
     /// The port at the other end of the wire attached to `port`.
     ///
     /// Panics if the port is not linked, which it always is once a net is
-    /// built. Use [`wire`](Net::wire) on a net that may be half built.
+    /// built. Use [`try_peer`](Net::try_peer) on a net that may be half built.
     pub fn peer(&self, port: Port) -> Port {
-        self.wire(port)
+        self.try_peer(port)
             .unwrap_or_else(|| panic!("{port:?} is not linked"))
     }
 
     /// The port at the other end of the wire attached to `port`, if there is
     /// a wire.
-    pub fn wire(&self, port: Port) -> Option<Port> {
+    pub fn try_peer(&self, port: Port) -> Option<Port> {
         self.node(port.node).links[usize::from(port.slot)]
     }
 
@@ -359,12 +359,12 @@ impl Net {
     ///
     /// The link stored at `old` goes stale, which is fine for a port whose
     /// node is about to be removed.
-    pub fn transfer(&mut self, old: Port, new: Port) {
+    pub(crate) fn transfer(&mut self, old: Port, new: Port) {
         self.link(new, self.peer(old));
     }
 
     /// Joins the wires attached to `a` and `b` into one, bypassing both.
-    pub fn splice(&mut self, a: Port, b: Port) {
+    pub(crate) fn splice(&mut self, a: Port, b: Port) {
         let (beyond_a, beyond_b) = (self.peer(a), self.peer(b));
         if beyond_a != b {
             self.link(beyond_a, beyond_b);
@@ -385,7 +385,7 @@ impl Net {
         self.nodes()
             .flat_map(|(id, kind)| (0..kind.ports()).map(move |slot| id.port(slot)))
             .filter_map(|port| {
-                let peer = self.wire(port)?;
+                let peer = self.try_peer(port)?;
                 (port <= peer).then_some([port, peer])
             })
     }
@@ -445,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn removed_slots_are_reused() {
+    fn removed_places_are_reused() {
         let mut net = Net::new();
         let first = net.add(Kind::Eraser);
         net.remove(first);
@@ -457,7 +457,10 @@ mod tests {
     #[test]
     fn splice_joins_wires_and_drops_closed_loops() {
         let mut net = Net::new();
-        let delim = net.add(Kind::Delim { level: 0, count: 1 });
+        let delim = net.add(Kind::Delim {
+            level: 0,
+            height: 1,
+        });
         let free = {
             let name = net.intern("y");
             net.add(Kind::Free { name })
@@ -491,13 +494,13 @@ mod tests {
         net.remove(nodes[0]);
         net.remove(nodes[2]);
         net.remove(nodes[3]);
-        assert_eq!(net.slots(), 5);
+        assert_eq!(net.places(), 5);
         net.trim();
         // The hole in the middle stays, and is the next place used.
-        assert_eq!((net.slots(), net.len()), (3, 2));
+        assert_eq!((net.places(), net.len()), (3, 2));
         assert_eq!(net.add(Kind::App), nodes[0]);
         assert_eq!(net.add(Kind::App), nodes[2]);
-        assert_eq!((net.slots(), net.len()), (4, 4));
+        assert_eq!((net.places(), net.len()), (4, 4));
     }
 
     #[test]
@@ -559,7 +562,11 @@ mod tests {
         assert_eq!(Kind::Fan { level: 0 }.exits(slot::PRINCIPAL), [1, 2]);
         assert_eq!(Kind::Fan { level: 0 }.exits(2), [slot::PRINCIPAL]);
         assert_eq!(
-            Kind::Delim { level: 0, count: 1 }.exits(slot::INSIDE),
+            Kind::Delim {
+                level: 0,
+                height: 1
+            }
+            .exits(slot::INSIDE),
             [slot::PRINCIPAL]
         );
         assert!(Kind::Eraser.exits(slot::PRINCIPAL).is_empty());

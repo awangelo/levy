@@ -80,7 +80,7 @@ impl Builder {
                     } else {
                         let delimiter = self.net.add(Kind::Delim {
                             level: 0,
-                            count: crossed,
+                            height: crossed,
                         });
                         self.net.link(delimiter.port(slot::INSIDE), parent);
                         delimiter.principal()
@@ -187,7 +187,7 @@ mod tests {
         let heights: Vec<u32> = net
             .nodes()
             .filter_map(|(_, kind)| match kind {
-                Kind::Delim { count, .. } => Some(count),
+                Kind::Delim { height, .. } => Some(height),
                 _ => None,
             })
             .collect();

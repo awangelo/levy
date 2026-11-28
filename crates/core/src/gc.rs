@@ -14,11 +14,11 @@ use crate::net::{Kind, Net, NodeId, Port};
 /// For each node index and each port of the node, whether a reading from the
 /// root can come into the node by that port.
 pub fn entries(net: &Net) -> Vec<[bool; 3]> {
-    let mut entered = vec![[false; 3]; net.slots()];
+    let mut entered = vec![[false; 3]; net.places()];
     let mut pending: Vec<Port> = vec![net.root().principal()];
     while let Some(exit) = pending.pop() {
         // A port without a wire, as in a net still being built, leads nowhere.
-        let Some(entry) = net.wire(exit) else {
+        let Some(entry) = net.try_peer(exit) else {
             continue;
         };
         let node = entry.node;
@@ -32,7 +32,7 @@ pub fn entries(net: &Net) -> Vec<[bool; 3]> {
 }
 
 /// For each node index, whether a reading from the root can reach the node.
-pub fn reachable(net: &Net) -> Vec<bool> {
+pub(crate) fn reachable(net: &Net) -> Vec<bool> {
     let mut reached: Vec<bool> = entries(net)
         .iter()
         .map(|ports| ports.contains(&true))
@@ -47,12 +47,12 @@ pub fn reachable(net: &Net) -> Vec<bool> {
 /// The erasers that an earlier collection plugged open ports with are not
 /// counted. How many of those there are depends on when the collections ran,
 /// and the count should depend on the reduction alone.
-pub fn collect(net: &mut Net) -> usize {
+pub(crate) fn collect(net: &mut Net) -> usize {
     let reached = reachable(net);
     // An eraser is no part of any reading: it lives as long as what it plugs.
     let keeps = |net: &Net, id: NodeId| match net.kind(id) {
         Kind::Eraser => net
-            .wire(id.principal())
+            .try_peer(id.principal())
             .is_some_and(|plugged| reached[plugged.node.index()]),
         _ => reached[id.index()],
     };
@@ -65,7 +65,7 @@ pub fn collect(net: &mut Net) -> usize {
         }
         for slot in 0..kind.ports() {
             if net
-                .wire(id.port(slot))
+                .try_peer(id.port(slot))
                 .is_some_and(|peer| !keeps(net, peer.node))
             {
                 open.push(id.port(slot));

@@ -354,7 +354,9 @@ impl Machine {
     }
 
     /// Removes the nodes the result no longer depends on and returns how
-    /// many there were, as [`gc::collect`] counts them.
+    /// many there were, not counting the erasers an earlier collection
+    /// plugged open ports with: their number depends on when collections
+    /// ran, and the count should depend on the reduction alone.
     pub fn collect(&mut self) -> usize {
         let removed = gc::collect(&mut self.net);
         self.stats.collected += removed as u64;

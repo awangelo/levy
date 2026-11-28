@@ -46,7 +46,7 @@ pub fn layout(net: &Net) -> Diagram {
     let mut planner = Planner {
         net,
         entered: gc::entries(net),
-        placed: vec![None; net.slots()],
+        placed: vec![None; net.places()],
         tree: HashSet::new(),
         next_column: 0.0,
     };
@@ -75,7 +75,7 @@ pub fn layout(net: &Net) -> Diagram {
             continue;
         }
         let plugged = net
-            .wire(id.principal())
+            .try_peer(id.principal())
             .and_then(|plugged| Some((plugged, planner.placed[plugged.node.index()]?)));
         let (mut column, row, aside) = match plugged {
             Some((plugged, (column, row))) => {
@@ -220,7 +220,7 @@ impl Planner<'_> {
             if let Some(&exit) = visit.exits.get(visit.followed) {
                 visit.followed += 1;
                 let row = visit.row + 1;
-                let Some(entry) = self.net.wire(exit) else {
+                let Some(entry) = self.net.try_peer(exit) else {
                     continue;
                 };
                 if self.placed[entry.node.index()].is_some() || self.is_way_back(entry) {

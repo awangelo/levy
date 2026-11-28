@@ -152,7 +152,7 @@ fn variant(machine: &Machine) -> Option<String> {
     let mut pair = [name(upper), name(lower)];
     pair.sort_unstable();
     let rule = match (redex.rule, upper, lower) {
-        (Rule::Annihilate, Kind::Delim { count: a, .. }, Kind::Delim { count: b, .. })
+        (Rule::Annihilate, Kind::Delim { height: a, .. }, Kind::Delim { height: b, .. })
             if a != b =>
         {
             "annihilate in part"

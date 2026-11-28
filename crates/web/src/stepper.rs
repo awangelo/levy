@@ -405,7 +405,7 @@ fn split(stretch: &[u64], interactions: u64) -> (Vec<u64>, Vec<u64>) {
 /// where it was, depends on how the reduction is driven, and the picture
 /// should not.
 fn id(net: &Net, node: NodeId) -> u64 {
-    match (net.kind(node), net.wire(node.principal())) {
+    match (net.kind(node), net.try_peer(node.principal())) {
         (Kind::Eraser, Some(plugged)) => {
             ERASER_IDS + net.serial(plugged.node) * 4 + u64::from(plugged.slot)
         }
@@ -419,7 +419,7 @@ fn node_view(net: &Net, node: NodeId, column: f32, row: u32) -> NodeView {
         Kind::Lam { name } => ("lam", net.name(name), None, None),
         Kind::App => ("app", "", None, None),
         Kind::Fan { level } => ("fan", "", Some(level), None),
-        Kind::Delim { level, count } => ("delim", "", Some(level), Some(count)),
+        Kind::Delim { level, height } => ("delim", "", Some(level), Some(height)),
         Kind::Eraser => ("eraser", "", None, None),
         Kind::Free { name } => ("free", net.name(name), None, None),
     };
