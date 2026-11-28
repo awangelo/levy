@@ -279,9 +279,11 @@ impl Machine {
         refill: Option<u64>,
         interrupted: &dyn Fn() -> bool,
     ) -> (Result<Term, Stop>, Option<Rule>) {
-        let state = match std::mem::replace(&mut self.progress, Progress::Idle) {
-            Progress::Suspended(state) => *state,
-            Progress::Idle | Progress::Normal => Suspended::at_root(&self.net),
+        // The walk stays in its box from one call to the next, so that a
+        // call that fires one interaction allocates nothing.
+        let mut state = match std::mem::replace(&mut self.progress, Progress::Idle) {
+            Progress::Suspended(state) => state,
+            Progress::Idle | Progress::Normal => Box::new(Suspended::at_root(&self.net)),
         };
         let mut reduce = Reduce {
             machine: self,
@@ -289,9 +291,9 @@ impl Machine {
             on_beta,
             last: None,
         };
-        let mut walker = Walker::new(&mut reduce, state, fuel, refill, interrupted);
+        let mut walker = Walker::new(&mut reduce, &mut state, fuel, refill, interrupted);
         let outcome = walker.term();
-        let (state, spent) = walker.finish();
+        let spent = walker.spent();
         let last = reduce.last;
         self.spent += spent;
         // A walk that stopped short of the end stands in front of a node it
@@ -301,7 +303,7 @@ impl Machine {
         self.progress = match outcome {
             Ok(_) => Progress::Normal,
             Err(Stop::Halt(Halt::Malformed(_))) => Progress::Idle,
-            Err(_) => Progress::Suspended(Box::new(state)),
+            Err(_) => Progress::Suspended(state),
         };
         (outcome, last)
     }

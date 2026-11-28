@@ -106,8 +106,8 @@ impl Policy for Observe<'_> {
 /// anything and spending at most `fuel`.
 pub(crate) fn read(net: &Net, fuel: u64, interrupted: &dyn Fn() -> bool) -> Result<Term, Halt> {
     let mut observe = Observe(net);
-    let state = Suspended::at_root(net);
-    let mut walker = Walker::new(&mut observe, state, fuel, None, interrupted);
+    let mut state = Suspended::at_root(net);
+    let mut walker = Walker::new(&mut observe, &mut state, fuel, None, interrupted);
     walker.term().map_err(Stop::halt)
 }
 
@@ -187,7 +187,7 @@ impl Suspended {
 /// Reads the term a net stands for, letting its policy rewrite on the way.
 pub(crate) struct Walker<'a, P> {
     policy: &'a mut P,
-    state: Suspended,
+    state: &'a mut Suspended,
     /// How many more nodes the walk may come to.
     fuel: u64,
     /// The fuel the walk has after each rewrite but its first. With it, the
@@ -209,7 +209,7 @@ impl<'a, P: Policy> Walker<'a, P> {
     /// each rewrite but its first if that is given.
     pub(crate) fn new(
         policy: &'a mut P,
-        state: Suspended,
+        state: &'a mut Suspended,
         fuel: u64,
         refill: Option<u64>,
         interrupted: &'a dyn Fn() -> bool,
@@ -225,9 +225,9 @@ impl<'a, P: Policy> Walker<'a, P> {
         }
     }
 
-    /// Where the walk stopped, and the fuel it spent.
-    pub(crate) fn finish(self) -> (Suspended, u64) {
-        (self.state, self.spent)
+    /// The fuel the walk has spent.
+    pub(crate) fn spent(&self) -> u64 {
+        self.spent
     }
 
     /// Reads the term from where the walk stands.
