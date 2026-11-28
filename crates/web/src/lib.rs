@@ -7,7 +7,7 @@
 mod layout;
 pub mod stepper;
 
-use levy_core::OnBeta;
+use levy_core::{Halt, OnBeta, Rule};
 use wasm_bindgen::prelude::*;
 
 use stepper::Stepper;
@@ -30,7 +30,7 @@ impl Session {
     /// Fires one interaction. Returns the name of its rule, or nothing if
     /// none fired: see [`run`](Session::run).
     pub fn step(&mut self) -> Result<Option<String>, JsError> {
-        self.run(1, false)
+        rule_name(self.stepper.step())
     }
 
     /// Fires up to `interactions` interactions in one go, stopping after the
@@ -43,11 +43,7 @@ impl Session {
         } else {
             OnBeta::Continue
         };
-        let fired = self
-            .stepper
-            .advance(u64::from(interactions), on_beta)
-            .map_err(|halt| JsError::new(&halt.to_string()))?;
-        Ok(fired.map(|rule| rule.name().to_owned()))
+        rule_name(self.stepper.advance(u64::from(interactions), on_beta))
     }
 
     /// Interactions fired so far.
@@ -73,5 +69,14 @@ impl Session {
         let max_nodes = usize::try_from(max_nodes).unwrap_or(usize::MAX);
         serde_json::to_string(&self.stepper.frame(max_nodes))
             .map_err(|error| JsError::new(&error.to_string()))
+    }
+}
+
+/// The name of the rule fired last, as the page takes it, or why nothing
+/// could fire.
+fn rule_name(fired: Result<Option<Rule>, Halt>) -> Result<Option<String>, JsError> {
+    match fired {
+        Ok(rule) => Ok(rule.map(|rule| rule.name().to_owned())),
+        Err(halt) => Err(JsError::new(&halt.to_string())),
     }
 }
