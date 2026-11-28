@@ -8,6 +8,15 @@
 //! Reachability ignores contexts and follows both branches of a fan entered
 //! from its shared side, so it may keep a node that no reading will visit,
 //! but it never drops one that some reading needs.
+//!
+//! A collection can run between any two interactions: when the net has
+//! grown enough, or whenever it is asked for. What a reduction reports must
+//! not depend on when. The erasers a collection plugs ports with are
+//! numbered apart from other nodes, so that the serials of the nodes the
+//! reduction makes come out the same, and they are not counted as collected
+//! when a later collection removes them. Their own serials do depend on
+//! when they were put in, so an eraser is best told apart by the port it
+//! plugs.
 
 use crate::net::{Kind, Net, NodeId, Port};
 
