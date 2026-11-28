@@ -471,7 +471,7 @@ function readout() {
     ui.next.textContent = `Normal form reached after ${frame.step} interactions.`;
   } else {
     // The stepper looks only so far for the next interaction.
-    ui.next.textContent = `Stopped after ${frame.step} interactions: the term is too large to read on to the next one, or to its end.`;
+    ui.next.textContent = `Stopped after ${frame.step} interactions: the next interaction, or the end of the term, is too far ahead to find.`;
   }
   const done = !frame.next || Boolean(frame.error);
   for (const button of [ui.step, ui.beta, ui.play, ui.finish]) button.disabled = done;

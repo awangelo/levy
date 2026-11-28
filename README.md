@@ -1,6 +1,6 @@
 # levy
 
-levy is an interpreter for the untyped λ-calculus that reduces terms *optimally*, in the sense Jean-Jacques Lévy defined in 1978: when evaluation copies a function, the work inside it is not copied with it. levy contracts each family of redexes once, so it takes the fewest β-steps that any evaluator can. It comes with a REPL and a web page where you can watch a reduction one graph rewrite at a time.
+levy is an interpreter for the untyped λ-calculus that reduces terms *optimally*, in the sense Jean-Jacques Lévy defined in 1978: when evaluation copies a function, the work inside it is not copied with it. levy contracts each family of redexes once, so it takes the fewest β-steps that any evaluator can. It comes with a REPL and a web page where you can step through a reduction.
 
 ![The web page in the middle of a reduction: a fan is about to copy the abstraction λx, while the redex (λy. y) x inside it is stored once](docs/screenshot.png)
 
@@ -87,9 +87,9 @@ An evaluation stops when you press Ctrl-C or when it runs out of fuel, and eithe
 
 ### Files and scripts
 
-In a file, a statement runs on over the indented lines that follow it, and commands are not allowed. A bad statement is reported with its line and column, and loading goes on with the next one.
+In a file, a statement continues onto the indented lines below it, and commands are not allowed. A bad statement is reported with its line and column, and loading continues with the next one.
 
-With `-e STATEMENT`, or when standard input is not a terminal, nothing is asked: results go to standard output, errors to standard error, and the exit status is nonzero if a statement failed. Ctrl-C ends such a run as it ends any other command. Each `-e` and each line of standard input is one statement or command, as at the prompt, so an indented line there does not continue the one before. A script whose statements run on over indented lines needs `levy FILE` or `:load FILE`.
+With `-e STATEMENT`, or when standard input is not a terminal, the run is not interactive: results go to standard output, errors to standard error, and the exit status is nonzero if a statement failed. Ctrl-C ends such a run as it ends any other command. Each `-e` and each line of standard input is one statement or command, as at the prompt, so an indented line there does not continue the one before. A script with statements over several lines needs `levy FILE` or `:load FILE`.
 
 ```
 levy examples/prelude.lam -e 'fact 5' -e ':compare fib 10'
@@ -101,8 +101,8 @@ levy follows Lambdascope (van Oostrom, van de Looij and Zwitserlood, 2004), the 
 
 1. **Translation** (`translate.rs`). Every abstraction and every application becomes a node, and every variable becomes a wire back to the abstraction that binds it. Each time that wire leaves an abstraction on its way, it passes through a *delimiter*, a node that marks the edge of a scope. A variable used more than once gets *fans*, which split its wire so that all the uses share it.
 2. **Rules** (`rules.rs`). Every node has one *principal* port, and two nodes interact only when their principal ports are wired to each other. There are four rules. *Beta* is the real computation: an application meets its abstraction, both disappear, and two delimiters are left around what used to be the body. Two fans, or two delimiters, of the same level *annihilate* each other. A delimiter that reaches the root or a free variable *dissolves*. Any other pair with a fan or a delimiter in it *commutes*: the two nodes pass through each other, each copied once for every auxiliary port of the other, with their levels adjusted much like de Bruijn indices. Delimiters of the same level that pile up are merged into one node, so a whole stack moves in a single interaction.
-3. **Strategy** (`machine.rs`, `walk.rs`). The machine walks the net the way you would read the term, head first, and rewrites only the interacting pairs it runs into. That is leftmost-outermost order, so a redex nothing needs is never touched, and an argument that would loop forever costs nothing if it is thrown away. The walk remembers where it stopped, so stepping through a reduction costs no more than running it in one go. Every node it visits costs one unit of fuel, which is what stops a reduction that would never end.
-4. **Readback** (`walk.rs`, `context.rs`). The same walk, with rewriting turned off, turns the net back into a term at any point. One node can stand for several places in the term, so the walk carries a *context* that remembers which fan branches it came through and which scopes it has left. It only ever goes back to an earlier context in the reverse of the order it reached them, so it keeps a single context, changes it in place, and logs how to undo each change, with one entry for a whole stack of delimiters. Most steps of the walk cost the same however deeply the scopes nest; closing or opening a scope also moves the scopes inside it.
+3. **Strategy** (`machine.rs`, `walk.rs`). The machine walks the net the way you would read the term, head first, and rewrites only the interacting pairs it runs into. That is leftmost-outermost order, so a redex nothing needs is never touched, and an argument that would loop forever costs nothing if it is thrown away. The walk remembers where it stopped, so stepping through a reduction costs no more than running it in one go.
+4. **Readback** (`walk.rs`, `context.rs`). The same walk, with rewriting turned off, turns the net back into a term at any point. One node can stand for several places in the term, so the walk carries a *context* that remembers which fan branches it came through and which scopes it has left. It only ever goes back to an earlier context in the reverse of the order it reached them, so it keeps a single context, changes it in place, and logs how to undo each change, with one entry for a whole stack of delimiters. Most steps of the walk cost the same however deeply the scopes nest; [Limitations](#limitations) has the exception.
 5. **Garbage collection** (`gc.rs`). Anything a reading from the root can no longer reach is thrown away.
 
 ## How it is checked
@@ -113,7 +113,7 @@ levy is tested against a much simpler reducer that is easy to trust. `reference.
 
 - reading back a freshly translated net gives the term back;
 - no rule but beta changes the term a net stands for, with every kind of interaction watched at least twenty times;
-- a reduction ends with the same result and the same counts whether it runs in one go, one interaction at a time, in batches, in slices of fuel, or with garbage collected after every interaction;
+- a reduction ends with the same result and the same counts whether it runs in one go, single-stepped, in batches, in slices of fuel, or with garbage collected after every interaction;
 - a term with no normal form stops at the fuel limit.
 
 ```
@@ -126,7 +126,7 @@ The random terms come from a fixed seed, so a failure can always be reproduced. 
 
 - **Optimal in β-steps, not in time.** Keeping the sharing correct takes a lot of bookkeeping, and the bookkeeping dominates: `fib 20` takes 283 β-steps but 635,474 bookkeeping interactions. Merging stacked delimiters cuts that work by up to a factor of three (2.4 on `fib 20`, much less where few delimiters pile up), but other known remedies, such as safe fans or collecting fans with a dead branch, are not implemented. On everyday programs a conventional lazy evaluator is much faster; levy wins when sharing under binders really matters.
 - **Normal forms stay shared.** The net of a normal form can still hold fans and delimiters that will never move again. Reading it back gives the plain term, but the picture on the page can hold nodes that are not in the term.
-- **Big results need fuel.** Reading a result costs at least one unit of fuel per node of the result, and more where the result stays shared: about 4.5 per node for a large Church numeral. The REPL allows 100 million units per evaluation, a few seconds of work, enough to read a numeral of up to roughly 20 million nodes. Bigger results need a higher `:fuel`, and about 80 bytes of memory per node.
+- **Big results need fuel.** Reading a result costs at least one unit of fuel per node of the result, and more where the result stays shared: about 4.5 per node for a large Church numeral. The default 100 million units read a numeral of up to roughly 20 million nodes. Bigger results need a higher `:fuel`, and about 80 bytes of memory per node.
 - **Fuel counts nodes, not time.** A step of the walk goes through one node, and most steps take about the same time. Where scopes nest thousands deep they do not: a stack of delimiters closes or opens a scope for each delimiter in it, and closing or opening a scope moves the scopes inside it. A term that uses a variable bound thousands of binders out, thousands of times, can take seconds to read while spending little fuel.
 - **One pair at a time.** Reducing interacting pairs in parallel would contract redexes that are not needed, and optimality would be lost.
 - **Family counts are fingerprints.** The reference reducer hashes Lévy labels instead of storing them, so in principle a collision could throw its count off. The odds are negligible.
