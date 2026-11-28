@@ -114,6 +114,9 @@ impl Builder {
 
     /// Connects `source` to every port in `occurrences` through a balanced
     /// tree of fans.
+    ///
+    /// This recurses, but only as deep as that tree: the logarithm of the
+    /// number of occurrences, whatever the shape of the term.
     fn share(&mut self, source: Port, occurrences: &[Port]) {
         match occurrences {
             [] => {
