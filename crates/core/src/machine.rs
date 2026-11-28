@@ -66,9 +66,13 @@ impl Stats {
 /// Why a walk stopped before producing a term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Halt {
-    /// The allowance of work ran out. The machine can be resumed.
+    /// The allowance of work ran out. The machine can be resumed, but when
+    /// [`normalize`](Machine::normalize) was only reading the result of a
+    /// finished reduction, there is nothing to resume: it reads the result
+    /// from the start every time.
     OutOfFuel,
-    /// The caller asked the walk to stop. The machine can be resumed.
+    /// The caller asked the walk to stop. The machine can be resumed, as
+    /// after [`OutOfFuel`](Halt::OutOfFuel).
     Interrupted,
     /// The net does not represent a term. This points at a bug in the rules.
     Malformed(&'static str),
@@ -109,7 +113,7 @@ pub struct Machine {
     stats: Stats,
     /// The fuel that reducing has spent.
     spent: u64,
-    /// The size at which `normalize` collects garbage next.
+    /// The size at which reducing collects garbage next.
     collect_at: usize,
     /// How far the reduction has got.
     progress: Progress,
@@ -124,7 +128,7 @@ enum Progress {
     /// times the size of the other states.
     Suspended(Box<Suspended>),
     /// A walk has read the whole term and found nothing left to rewrite.
-    /// Nothing changes the net from here on, so this is for good.
+    /// Nothing rewrites the net from here on, so this is for good.
     Normal,
 }
 
@@ -185,7 +189,9 @@ impl Machine {
     /// delimiter in it, and closing or opening a scope moves the scopes
     /// inside it. When the fuel runs out the call returns
     /// [`Halt::OutOfFuel`], and a later call takes up the reduction where
-    /// this one stopped.
+    /// this one stopped. Once [`is_normal`](Machine::is_normal) holds, there
+    /// is no reduction left to take up, and each call reads the result from
+    /// the start, so its fuel must cover the whole result.
     pub fn normalize(&mut self, fuel: u64) -> Result<Term, Halt> {
         self.normalize_unless(fuel, &|| false)
     }
@@ -231,10 +237,11 @@ impl Machine {
     /// pair, and on the way to the pair after. A call that allows one
     /// interaction is bounded by it as a whole. One that allows more does
     /// what as many calls that allow one would do, up to the first whose
-    /// walk stops short of the next pair, so where the walk stands after an
-    /// interaction does not depend on how many were asked for at once. If
-    /// the fuel runs out before anything has fired, the call returns
-    /// [`Halt::OutOfFuel`], and a later call goes on from there.
+    /// walk stops short of the next pair or runs out of fuel on reaching it,
+    /// so where the walk stands after an interaction does not depend on how
+    /// many were asked for at once. If the fuel runs out before anything has
+    /// fired, the call returns [`Halt::OutOfFuel`], and a later call goes on
+    /// from there.
     pub fn advance(
         &mut self,
         interactions: u64,
@@ -300,8 +307,9 @@ impl Machine {
         let last = reduce.last;
         self.spent += spent;
         // A walk that stopped short of the end stands in front of a node it
-        // has not looked at yet, and nothing but the walk itself changes the
-        // net in the meantime, so it can go on from there.
+        // has not looked at yet. Between calls only a collection can change
+        // the net, and that keeps everything reachable from the root, so the
+        // walk can go on from there.
         self.progress = match outcome {
             Ok(_) => Progress::Normal,
             Err(Stop::Halt(Halt::Malformed(_))) => Progress::Idle,
@@ -619,33 +627,46 @@ mod tests {
                 machine.progress, machine.spent
             )
         };
-        for (source, fuel) in [
+        let ample = [
             (r"40 (\x. f x x) a", 10_000),
             (r"(\f. f (f (\x. x))) (\g. g (\y. y))", u64::MAX),
             (r"2 2 2 2", 1_000),
-        ] {
+        ];
+        // Fuel this small often runs out just as a walk reaches the next
+        // pair, which ends a batch where calls one at a time go on.
+        let scant = ample
+            .into_iter()
+            .flat_map(|(source, _)| (1..=20).map(move |fuel| (source, fuel)));
+        for (source, fuel) in ample.into_iter().chain(scant) {
             let mut single = machine(source);
             let mut batched = machine(source);
             for batch in [1, 2, 3, 5, 8, 13, 400, 100_000, 7] {
                 let fired = batched.advance(batch, false, fuel);
                 let mut singly = || {
-                    let mut last = None;
+                    let (mut last, mut exhausted) = (None, false);
                     for done in 0..batch {
                         // One call does not send on a walk that it saw stop
-                        // short of the next pair.
-                        if done > 0 && single.next().is_none() {
+                        // short of the next pair, or run out of fuel on
+                        // reaching it. Where a call that allows one
+                        // interaction leaves the walk does not tell that from
+                        // a pause in front of the pair, but what it spent
+                        // does: a pause gives back what the pair cost, so it
+                        // never spends the whole fuel.
+                        if done > 0 && (single.next().is_none() || exhausted) {
                             break;
                         }
+                        let before = single.spent();
                         match single.advance(1, false, fuel)? {
                             Some(rule) => last = Some(rule),
                             None => break,
                         }
+                        exhausted = single.spent() - before == fuel;
                     }
                     Ok(last)
                 };
-                assert_eq!(fired, singly(), "{source}: a batch of {batch}");
-                assert_eq!(batched.stats(), single.stats(), "{source}: {batch}");
-                assert_eq!(state(&batched), state(&single), "{source}: {batch}");
+                assert_eq!(fired, singly(), "{source}: fuel {fuel}, a batch of {batch}");
+                assert_eq!(batched.stats(), single.stats(), "{source}: {fuel}, {batch}");
+                assert_eq!(state(&batched), state(&single), "{source}: {fuel}, {batch}");
             }
         }
     }

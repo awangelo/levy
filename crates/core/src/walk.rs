@@ -293,9 +293,12 @@ impl<'a, P: Policy> Walker<'a, P> {
                     // nothing is taken from it.
                     self.fuel = fuel;
                 }
-                // The node of the top frame is gone. Whatever replaced it
-                // hangs from the frame before, so resume there. The starting
-                // frame is only ever the root, which survives.
+                // The node of the top frame is gone, and whatever replaced it
+                // hangs from the frame before. Or it was the taller of two
+                // stacks that annihilated in part, and is left with a smaller
+                // height than the walk passed it with. Either way, resume at
+                // the frame before. The starting frame is only ever the root,
+                // which survives.
                 if let Some(previous) = state.passed.pop() {
                     state.top = previous.exit;
                     state.context.restore(previous.mark);
