@@ -12,10 +12,38 @@
 //! was interrupted, or in front of a pair its policy may not rewrite, and be
 //! taken up again from there.
 
+use std::fmt;
+
 use crate::context::{Context, Mark};
-use crate::machine::Halt;
 use crate::net::{Kind, Net, NodeId, Port, Symbol, slot};
 use crate::term::Term;
+
+/// Why a walk stopped before producing a term.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Halt {
+    /// The allowance of work ran out. The machine can be resumed, but when
+    /// [`normalize`](crate::machine::Machine::normalize) was only reading
+    /// the result of a finished reduction, there is nothing to resume: it
+    /// reads the result from the start every time.
+    OutOfFuel,
+    /// The caller asked the walk to stop. The machine can be resumed, as
+    /// after [`OutOfFuel`](Halt::OutOfFuel).
+    Interrupted,
+    /// The net does not represent a term. This points at a bug in the rules.
+    Malformed(&'static str),
+}
+
+impl fmt::Display for Halt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Halt::OutOfFuel => f.write_str("ran out of fuel"),
+            Halt::Interrupted => f.write_str("interrupted"),
+            Halt::Malformed(reason) => write!(f, "malformed net: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Halt {}
 
 /// Why a walk stopped before the end of the term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

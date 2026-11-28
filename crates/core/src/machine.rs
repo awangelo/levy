@@ -15,14 +15,14 @@
 //! Delimiters that pile up on the way are merged into one node as the walk
 //! passes them, which is what keeps the bookkeeping within bounds.
 
-use std::fmt;
-
 use crate::gc;
 use crate::net::{Net, NodeId, Port};
 use crate::rules::{self, Rule};
 use crate::term::Term;
 use crate::translate::{UnboundIndex, translate};
 use crate::walk::{self, Policy, Stop, Suspended, Walker};
+
+pub use crate::walk::Halt;
 
 /// How many times each rule has fired.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,33 +62,6 @@ impl Stats {
         }
     }
 }
-
-/// Why a walk stopped before producing a term.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Halt {
-    /// The allowance of work ran out. The machine can be resumed, but when
-    /// [`normalize`](Machine::normalize) was only reading the result of a
-    /// finished reduction, there is nothing to resume: it reads the result
-    /// from the start every time.
-    OutOfFuel,
-    /// The caller asked the walk to stop. The machine can be resumed, as
-    /// after [`OutOfFuel`](Halt::OutOfFuel).
-    Interrupted,
-    /// The net does not represent a term. This points at a bug in the rules.
-    Malformed(&'static str),
-}
-
-impl fmt::Display for Halt {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Halt::OutOfFuel => f.write_str("ran out of fuel"),
-            Halt::Interrupted => f.write_str("interrupted"),
-            Halt::Malformed(reason) => write!(f, "malformed net: {reason}"),
-        }
-    }
-}
-
-impl std::error::Error for Halt {}
 
 /// An active pair the reduction is about to rewrite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
