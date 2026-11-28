@@ -54,7 +54,7 @@ Enter a term to reduce it, or `name = term` to define a name.
 
 ## The web page
 
-The page shows the net, the term it stands for, the pair of nodes about to interact, and counters. Arrow keys step forwards and backwards, space plays, `b` runs to the next β-step and `f` fits the net in view. Ctrl+Enter in the script loads it, and scripts can use every definition in `examples/prelude.lam`. Finish and Next β can be stopped by pressing them again. Scroll or pinch to zoom, drag to pan.
+The page shows the net, the term read back from it, the pair of nodes about to interact, and counters. Arrow keys step forwards and backwards, space plays, `b` runs to the next β-step and `f` fits the net in view. Ctrl+Enter in the script loads it, and scripts can use every definition in `examples/prelude.lam`. Finish and Next β can be stopped by pressing them again. Scroll or pinch to zoom, drag to pan.
 
 ## The REPL
 
@@ -103,7 +103,7 @@ levy follows Lambdascope (van Oostrom, van de Looij and Zwitserlood, 2004), the 
 2. **Rules** (`rules.rs`). Every node has one *principal* port, and two nodes interact only when their principal ports are wired to each other. There are four rules. *Beta* is the real computation: an application meets its abstraction, both disappear, and two delimiters are left around what used to be the body. Two fans, or two delimiters, of the same level *annihilate* each other. A delimiter that reaches the root or a free variable *dissolves*. Any other pair with a fan or a delimiter in it *commutes*: the two nodes pass through each other, each copied once for every auxiliary port of the other, with their levels adjusted much like de Bruijn indices. Delimiters of the same level that pile up are merged into one node, so a whole stack moves in a single interaction.
 3. **Strategy** (`machine.rs`, `walk.rs`). The machine walks the net the way you would read the term, head first, and rewrites only the interacting pairs it runs into. That is leftmost-outermost order, so a redex nothing needs is never touched, and an argument that would loop forever costs nothing if it is thrown away. The walk remembers where it stopped, so stepping through a reduction costs no more than running it in one go.
 4. **Readback** (`walk.rs`, `context.rs`). The same walk, with rewriting turned off, turns the net back into a term at any point. One node can stand for several places in the term, so the walk carries a *context* that remembers which fan branches it came through and which scopes it has left. It only ever goes back to an earlier context in the reverse of the order it reached them, so it keeps a single context, changes it in place, and logs how to undo each change, with one entry for a whole stack of delimiters. Most steps of the walk cost the same however deeply the scopes nest; [Limitations](#limitations) has the exception.
-5. **Garbage collection** (`gc.rs`). Anything a reading from the root can no longer reach is thrown away.
+5. **Garbage collection** (`gc.rs`). Anything no longer reachable from the root is thrown away.
 
 ## How it is checked
 
@@ -112,7 +112,7 @@ levy is tested against a much simpler reducer that is easy to trust. `reference.
 `crates/core/tests/differential.rs` runs both of them on every closed term of up to 10 nodes, on 63,000 random terms of 10 to 200 nodes, with and without free variables, and on a set of classic examples written with the prelude. The normal forms have to match, and levy has to fire exactly one beta interaction per family. The tests also check that:
 
 - reading back a freshly translated net gives the term back;
-- no rule but beta changes the term a net stands for, with every kind of interaction watched at least twenty times;
+- no rule but beta changes the term read back from a net, with every kind of interaction watched at least twenty times;
 - a reduction ends with the same result and the same counts whether it runs in one go, single-stepped, in batches, in slices of fuel, or with garbage collected after every interaction;
 - a term with no normal form stops at the fuel limit.
 

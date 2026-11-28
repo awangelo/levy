@@ -7,9 +7,9 @@
 //! 1. reading back a freshly translated net gives the term back;
 //! 2. the machine and the reference reducer agree on the normal form, and the
 //!    machine fires exactly one beta interaction per redex family;
-//! 3. no rule other than beta changes the term a net stands for;
-//! 4. it makes no difference whether a reduction runs in one go, one
-//!    interaction at a time, in batches, in slices of fuel, or with garbage
+//! 3. no rule other than beta changes the readback;
+//! 4. it makes no difference whether a reduction runs in one go,
+//!    single-stepped, in batches, in slices of fuel, or with garbage
 //!    collected at every turn;
 //! 5. a term with no normal form stops at the fuel limit.
 //!
@@ -191,11 +191,10 @@ const INTERACTIONS_CHECKED: usize = 400;
 /// interaction, and the check stops following a term that has grown so.
 const READ_FUEL: u64 = 100_000;
 
-/// Reduces `term` one interaction at a time, for at most
-/// `INTERACTIONS_CHECKED` of them and while the term the net stands for can
-/// be read within `READ_FUEL`, and checks that nothing but a beta changes
-/// that term, and that every beta keeps it within the reduction to
-/// `normal`, if that is known. Counts the kinds of interaction it sees.
+/// Single-steps `term` for at most `INTERACTIONS_CHECKED` interactions and
+/// while the readback takes at most `READ_FUEL`, and checks that nothing but
+/// a beta changes the readback, and that every beta keeps it within the
+/// reduction to `normal`, if that is known. Counts the kinds of interaction it sees.
 fn check_steps(term: &Term, normal: Option<&Term>, seen: &mut BTreeMap<String, u64>) {
     let mut machine = Machine::new(term).expect("the term has no unbound index");
     // Up to the first pair, so that it can be announced.
@@ -467,7 +466,7 @@ fn how_a_reduction_is_driven_makes_no_difference() {
         let mut direct = machine();
         let outcome = direct.normalize(200_000);
 
-        // One interaction at a time.
+        // Single-stepped.
         let mut stepped = machine();
         let mut steps = 0;
         while steps < direct.stats().interactions() && stepped.step().unwrap().is_some() {

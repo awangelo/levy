@@ -258,8 +258,8 @@ impl Session {
             if out.is_closed() {
                 return Ok(());
             }
-            // One interaction at a time, so that the fuel given bounds the
-            // call, and all the calls together spend no more than the limit.
+            // The fuel not yet spent bounds each call, so that the whole
+            // trace spends no more than the limit.
             let left = self.fuel.saturating_sub(machine.spent());
             // A term with exactly this many beta steps may have only
             // bookkeeping left. Let it finish while there is fuel.
@@ -270,6 +270,7 @@ impl Session {
                 out.line(&format!("stopped after {TRACE_LIMIT} β-steps"));
                 return Ok(());
             }
+            // Single steps, so that every β-step can be printed.
             match machine.advance_unless(1, left, &|| self.interrupted()) {
                 Ok(None) => break None,
                 Ok(Some(Rule::Beta)) => {

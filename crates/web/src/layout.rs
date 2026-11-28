@@ -1,8 +1,8 @@
 //! Placement of a net on a grid, for drawing.
 //!
-//! The net is laid out the way the term it stands for would be: the root at
-//! the top, each node above what a reading reaches from it, leaves spread
-//! from left to right. Wires that follow the reading form a tree. The others,
+//! The net is laid out the way its readback would be: the root at the top,
+//! each node above what a walk reaches from it, leaves spread from left to
+//! right. Wires that follow the walk form a tree. The others,
 //! which lead back to binders or into nodes that are shared, are left for the
 //! drawing to route as it likes.
 
@@ -146,7 +146,7 @@ fn beside(kind: Kind, plugged: u8) -> (f32, bool) {
 
 struct Planner<'a> {
     net: &'a Net,
-    /// Per node index, the ports by which a reading from the root comes in.
+    /// Per node index, the ports through which a walk from the root enters.
     entered: Vec<[bool; 3]>,
     /// Column and row of each node placed so far, by node index.
     placed: Vec<Option<(f32, u32)>>,
@@ -168,11 +168,11 @@ struct Visit {
 }
 
 impl Planner<'_> {
-    /// The ports by which a reading goes on from `node`.
+    /// The ports through which a walk leaves `node`.
     ///
-    /// A node that a reading can come into by several ports is placed once,
-    /// so this takes all of them together. A node no reading reaches is
-    /// garbage, and is read as if it had been come into by `entered`.
+    /// A node that a walk can enter through several ports is placed once, so
+    /// this takes all of them together. A node no walk reaches is garbage,
+    /// and is treated as if it had been entered through `entered`.
     fn exits(&self, node: NodeId, entered: u8) -> Vec<Port> {
         let kind = self.net.kind(node);
         let known = self.entered[node.index()];
@@ -197,8 +197,8 @@ impl Planner<'_> {
     /// Whether to leave `entry.node` for another wire to bring into the tree.
     ///
     /// A wire that ends at the variable port of an abstraction, or at an
-    /// application from below, is a way back up: nothing can be read on from
-    /// there. If a reading also comes into the node the proper way, the node
+    /// application from below, is a way back up: no walk continues from
+    /// there. If a walk also enters the node the proper way, the node
     /// belongs under that wire, with its subterms below it.
     fn is_way_back(&self, entry: Port) -> bool {
         let kind = self.net.kind(entry.node);
@@ -208,7 +208,7 @@ impl Planner<'_> {
                 .any(|slot| known[usize::from(slot)] && !kind.exits(slot).is_empty())
     }
 
-    /// Places `node`, come into by the port `entered`, and everything below
+    /// Places `node`, entered through port `entered`, and everything below
     /// it that is not placed yet, but for erasers: [`layout`] hangs those
     /// beside what they plug once everything else is placed.
     ///

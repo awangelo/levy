@@ -94,7 +94,7 @@ pub struct StatsView {
 pub struct Frame {
     /// Interactions fired so far.
     pub step: u64,
-    /// The term the net stands for, a note in angle brackets if it is too
+    /// The readback, a note in angle brackets if it is too
     /// large to read back or to print, or empty if the net is malformed.
     pub term: String,
     pub stats: StatsView,
@@ -203,8 +203,8 @@ impl Stepper {
             ));
         }
         let mut machine = Machine::new(term).map_err(|error| error.to_string())?;
-        // Every state the stepper keeps stands in front of the pair it
-        // rewrites next, and so must the first. If that pair is out of
+        // Every state the stepper keeps is stopped at the pair it rewrites
+        // next, and so must the first. If that pair is out of
         // reach, there is nothing to step through.
         match machine.advance(0, SEARCH_FUEL) {
             Ok(_) | Err(Halt::OutOfFuel) => {}
@@ -458,8 +458,7 @@ fn run(machine: &mut Machine, interactions: u64, on_beta: OnBeta) -> Result<Opti
     Ok(last)
 }
 
-/// Does again the operations of `stretch`, each with the collection that
-/// followed it.
+/// Replays the operations of `stretch`, each followed by its collection.
 fn replay(machine: &mut Machine, stretch: &[u64]) -> Result<(), Halt> {
     for &interactions in stretch {
         let before = machine.stats().interactions();
@@ -716,7 +715,7 @@ mod tests {
         );
         assert!(stepper.step().unwrap().is_some());
         assert_eq!(ids(&stepper.frame(ALL)), ids(&end));
-        // Back through the batches, one interaction at a time.
+        // Back through the batches, a single step each time.
         for step in (0..total).rev() {
             assert!(stepper.back(), "step {step}");
             assert_eq!(stepper.steps(), step);
@@ -800,7 +799,7 @@ mod tests {
         // goes into keeps a state halfway, finds no room for the next, and
         // keeps one near the target instead, which pushes the halfway one
         // out. The cuts left behind must not each become an operation that
-        // every later step back does again, with a collection of its own.
+        // every later step back replays, with a collection of its own.
         let mut stepper = Stepper::load("fact 3").unwrap();
         let mut largest = stepper.current.bytes();
         let mut batch = 3;
@@ -893,8 +892,8 @@ mod tests {
 
     #[test]
     fn large_nets_and_large_terms_are_left_out_of_the_frame() {
-        // Two to the sixteenth: the net stays small while the term it stands
-        // for grows to a hundred thousand nodes.
+        // Two to the sixteenth: the net stays small while its readback grows
+        // to a hundred thousand nodes.
         let mut stepper = Stepper::load("2 2 2 2").unwrap();
         let mut too_large = 0;
         while stepper.advance(200, OnBeta::Continue).unwrap().is_some() {

@@ -116,10 +116,10 @@ impl Kind {
         }
     }
 
-    /// The ports through which a reading of the term goes on after it has
-    /// come into a node of this kind by the port `entered`.
+    /// The ports through which a walk leaves a node of this kind after
+    /// entering it through port `entered`.
     ///
-    /// A reading goes down: from an abstraction to its body, from an
+    /// A walk goes down: from an abstraction to its body, from an
     /// application to its function and argument, and through fans and
     /// delimiters to whatever lies on their other side. It stops at
     /// variables. Without a context it cannot tell which branch of a fan to
@@ -212,8 +212,8 @@ impl Net {
         self.cells.len() * size_of::<Option<Node>>() + self.vacant.len() * size_of::<NodeId>()
     }
 
-    /// Gives up the unused places at the end of the net, so that a net that
-    /// was large once does not stay large.
+    /// Drops the unused places at the end of the net, so that a net that was
+    /// large once does not stay large.
     pub(crate) fn trim(&mut self) {
         let used = self
             .cells

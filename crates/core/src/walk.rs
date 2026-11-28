@@ -1,4 +1,4 @@
-//! The walk: reading the term a net stands for.
+//! The walk: reading a net back as a term.
 //!
 //! A walk goes from the root the way one reads a term: down through
 //! abstractions, along the function side of applications to the head, then
@@ -9,8 +9,8 @@
 //! A [`Policy`] says what happens at each active pair the walk crosses:
 //! [`read`] leaves the pair alone, and the machine rewrites it and goes on
 //! from just above it. A walk can stop half way, for lack of fuel, because it
-//! was interrupted, or in front of a pair its policy may not rewrite, and be
-//! taken up again from there.
+//! was interrupted, or at a pair its policy may not rewrite, and resume from
+//! there.
 
 use std::fmt;
 
@@ -46,7 +46,7 @@ impl std::error::Error for Halt {}
 /// Why a walk stopped before the end of the term.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Stop {
-    /// It stands in front of an active pair that its policy may not rewrite.
+    /// It is stopped at an active pair that its policy may not rewrite.
     /// Nothing is wrong, and the walk can go on from there.
     Paused,
     /// It cannot go on, for a reason to tell the caller.
@@ -75,7 +75,7 @@ pub(crate) trait Policy {
     fn net(&self) -> &Net;
 
     /// Rewrites the pair if it interacts and this policy reduces. Reports
-    /// whether the net changed, or stops the walk in front of a pair that
+    /// whether the net changed, or stops the walk at a pair that
     /// interacts and that this policy may not rewrite.
     fn fire(&mut self, upper: NodeId, lower: NodeId) -> Result<bool, Stop>;
 
@@ -100,8 +100,8 @@ impl Policy for Observe<'_> {
     }
 }
 
-/// Reads the term a net stands for from the root, without rewriting
-/// anything and spending at most `fuel`.
+/// Reads `net` back as a term without rewriting anything, spending at most
+/// `fuel`.
 pub(crate) fn read(net: &Net, fuel: u64, interrupted: &dyn Fn() -> bool) -> Result<Term, Halt> {
     let mut observe = Observe(net);
     let mut state = Suspended::at_root(net);
@@ -182,7 +182,7 @@ impl Suspended {
     }
 }
 
-/// Reads the term a net stands for, letting its policy rewrite on the way.
+/// Reads a net back as a term, letting its policy rewrite on the way.
 pub(crate) struct Walker<'a, P> {
     policy: &'a mut P,
     state: &'a mut Suspended,
@@ -286,7 +286,7 @@ impl<'a, P: Policy> Walker<'a, P> {
             let fired = if top.is_principal() && entry.is_principal() {
                 match self.policy.fire(top.node, entry.node) {
                     Err(Stop::Paused) => {
-                        // The walk stops in front of the pair and pays for
+                        // The walk stops at the pair and pays for
                         // it when it goes on.
                         self.fuel += 1;
                         self.spent -= 1;

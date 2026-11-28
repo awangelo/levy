@@ -22,8 +22,8 @@ Options:
   -e, --eval STATEMENT   run STATEMENT after loading the files, then exit
   -h, --help             show this text
 
-With `-e`, or when standard input is not a terminal, nothing is asked: the
-statements are run and the exit status tells whether all of them worked.
+With `-e`, or when standard input is not a terminal, the run is not
+interactive: the statements are run and the exit status tells whether all of them worked.
 Each `-e` and each line of standard input is one statement or command, as at
 the prompt, so a script whose statements run over several lines is run as FILE
 or with `:load`.";
@@ -133,7 +133,7 @@ impl Runner {
     fn new(mode: &Mode) -> Runner {
         let interrupt = Arc::new(AtomicBool::new(false));
         // At the prompt, Ctrl-C stops the evaluation under way and the
-        // session goes on. A run that asks nothing is left to end as any
+        // session goes on. A non-interactive run is left to end as any
         // other command does, killed by the signal: a shell that sees a
         // command end that way stops the script it runs as well.
         if let Mode::Prompt = mode {
@@ -165,7 +165,7 @@ impl Runner {
         self.note(outcome)
     }
 
-    /// Whether a run that asks nothing should end here.
+    /// Whether a non-interactive run should end here.
     fn is_over(&self, outcome: Outcome) -> bool {
         outcome.quit || self.console.is_closed()
     }

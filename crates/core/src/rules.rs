@@ -216,7 +216,7 @@ fn dissolve(net: &mut Net, delimiter: NodeId, anchor: NodeId) {
 /// Delimiters stacked this way can only move one after the other, each
 /// repeating what the one before did. As one node they move together, which
 /// keeps long reductions from drowning in delimiters. This is no interaction:
-/// the net stands for the same term with the same sharing.
+/// the readback and the sharing stay the same.
 pub(crate) fn merge(net: &mut Net, exit: Port) -> Option<(u32, u32)> {
     let entry = net.peer(exit);
     let (

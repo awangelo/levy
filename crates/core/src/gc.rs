@@ -1,13 +1,13 @@
 //! Garbage collection.
 //!
 //! The machine never reduces what the result does not need, so discarded
-//! arguments stay in the net as garbage. Collection finds what a reading of
-//! the term can still reach from the root and removes the rest. Ports left
-//! open by the removal are plugged with erasers.
+//! arguments stay in the net as garbage. Collection removes every node a
+//! walk from the root can no longer reach. Ports left open by the removal
+//! are plugged with erasers.
 //!
 //! Reachability ignores contexts and follows both branches of a fan entered
-//! from its shared side, so it may keep a node that no reading will visit,
-//! but it never drops one that some reading needs.
+//! from its shared side, so it may keep a node that no walk will visit, but
+//! it never drops one that some walk needs.
 //!
 //! A collection can run between any two interactions: when the net has
 //! grown enough, or whenever it is asked for. What a reduction reports must
@@ -19,8 +19,8 @@
 
 use crate::net::{Kind, Net, NodeId, Port};
 
-/// For each node index and each port of the node, whether a reading from the
-/// root can come into the node by that port.
+/// For each node index and each port of the node, whether a walk from the
+/// root can enter the node through that port.
 pub fn entries(net: &Net) -> Vec<[bool; 3]> {
     let mut entered = vec![[false; 3]; net.places()];
     let mut pending: Vec<Port> = vec![net.root().principal()];
@@ -39,7 +39,7 @@ pub fn entries(net: &Net) -> Vec<[bool; 3]> {
     entered
 }
 
-/// For each node index, whether a reading from the root can reach the node.
+/// For each node index, whether the node is reachable from the root.
 pub(crate) fn reachable(net: &Net) -> Vec<bool> {
     let mut reached: Vec<bool> = entries(net)
         .iter()

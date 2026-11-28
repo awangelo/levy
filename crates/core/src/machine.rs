@@ -96,7 +96,7 @@ pub struct Machine {
 enum Progress {
     /// No walk is under way: the next one starts at the root.
     Idle,
-    /// A walk stopped half way, to be taken up again. Boxed, as it is many
+    /// A walk stopped half way, to be resumed. Boxed, as it is many
     /// times the size of the other states.
     Suspended(Box<Suspended>),
     /// A walk has read the whole term and found nothing left to rewrite.
@@ -138,9 +138,8 @@ impl Machine {
 
     /// The fuel that reducing has spent so far, over all the calls that
     /// reduced. With it, several calls can share one allowance. A walk pays
-    /// for each node once, however many calls it is taken up in, so a
-    /// reduction driven one interaction at a time spends what one call to
-    /// [`normalize`](Machine::normalize) does.
+    /// for each node once, however many calls it spans, so single-stepping
+    /// spends the same as one call to [`normalize`](Machine::normalize).
     pub fn spent(&self) -> u64 {
         self.spent
     }
@@ -186,7 +185,7 @@ impl Machine {
     /// the net is in normal form.
     ///
     /// Nothing bounds the walk from that interaction to the next, which can
-    /// be as long as the term the net stands for is large. Use
+    /// be as long as the readback is large. Use
     /// [`advance`](Machine::advance) to bound it.
     pub fn step(&mut self) -> Result<Option<Rule>, Halt> {
         self.advance(1, u64::MAX)
@@ -196,8 +195,8 @@ impl Machine {
     /// or `None` if none fired: the net was in normal form already, or no
     /// interaction was allowed.
     ///
-    /// Once it has fired all it may, the walk goes on to the pair that comes
-    /// next and stops in front of it, so stepping costs no more than running,
+    /// Once it has fired all it may, the walk continues to the next pair and
+    /// stops there, so stepping costs no more than running,
     /// and [`next`](Machine::next) names that pair. Allowed no interactions,
     /// the call does only that.
     ///
@@ -226,13 +225,13 @@ impl Machine {
         match self.reduce(interactions, fuel, interrupted) {
             (Ok(_) | Err(Stop::Paused), last) => Ok(last),
             // What fired is reported, and the walk is left on its way to the
-            // next pair, for a later call to take up.
+            // next pair, for a later call to resume.
             (Err(Stop::Halt(Halt::OutOfFuel | Halt::Interrupted)), last @ Some(_)) => Ok(last),
             (Err(Stop::Halt(halt)), _) => Err(halt),
         }
     }
 
-    /// Takes up the walk where it stopped, or starts one at the root, and
+    /// Resumes the walk where it stopped, or starts one at the root, and
     /// rewrites what it comes across within the limits given. Returns what
     /// became of the walk, and the rule fired last.
     fn reduce(
@@ -257,10 +256,10 @@ impl Machine {
         let spent = walker.spent();
         let last = reduce.last;
         self.spent += spent;
-        // A walk that stopped short of the end stands in front of a node it
-        // has not looked at yet. Between calls only a collection can change
-        // the net, and that keeps everything reachable from the root, so the
-        // walk can go on from there.
+        // A walk that stopped short of the end is at a node it has not
+        // visited yet. Between calls only a collection can change the net,
+        // and that keeps everything reachable from the root, so the walk can
+        // resume there.
         self.progress = match outcome {
             Ok(_) => Progress::Normal,
             Err(Stop::Halt(Halt::Malformed(_))) => Progress::Idle,
@@ -269,8 +268,7 @@ impl Machine {
         (outcome, last)
     }
 
-    /// The active pair the reduction stands in front of: the one its next
-    /// interaction rewrites.
+    /// The active pair the next interaction rewrites.
     ///
     /// `None` once the net is in normal form, and also while that pair is
     /// still to be found: before the first call that reduces, and after one
@@ -293,7 +291,7 @@ impl Machine {
         })
     }
 
-    /// The term the net stands for right now.
+    /// Reads the net back as a term.
     ///
     /// A small net can stand for a huge term. Use
     /// [`readback_within`](Machine::readback_within) to bound the work.
@@ -301,8 +299,8 @@ impl Machine {
         readback(&self.net)
     }
 
-    /// The term the net stands for right now, or `None` if reading it takes
-    /// more than `fuel` units of work, counted as in
+    /// Reads the net back as a term, or returns `None` if that takes more
+    /// than `fuel` units of work, counted as in
     /// [`normalize`](Machine::normalize).
     pub fn readback_within(&self, fuel: u64) -> Result<Option<Term>, Halt> {
         match walk::read(&self.net, fuel, &|| false) {
@@ -565,7 +563,7 @@ mod tests {
             let mut stepped = machine(source);
             while stepped.step().unwrap().is_some() {}
             assert_eq!(stepped.spent(), direct.spent(), "{source}");
-            // Exactly that much is enough, one interaction at a time too.
+            // Exactly that much suffices when single-stepping too.
             let mut budgeted = machine(source);
             let fuel = direct.spent();
             loop {
