@@ -90,8 +90,6 @@ let animation = 0; // identifies the running animation; bumping it cancels
 let timer = null; // set while playing or running
 let run = null; // the button that started the run under way, and its label
 
-const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
-
 function svg(name, attributes, parent) {
   const element = document.createElementNS(SVG, name);
   for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
@@ -351,7 +349,7 @@ function draw(next, animate, spawn) {
   const viewStart = view ?? viewTarget;
 
   const token = ++animation;
-  const length = animate && !calm.matches ? duration() : 0;
+  const length = animate ? duration() : 0;
   const began = performance.now();
   const tick = (now) => {
     if (token !== animation) return;
