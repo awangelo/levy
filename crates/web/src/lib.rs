@@ -7,10 +7,10 @@
 mod layout;
 pub mod stepper;
 
-use levy_core::{Halt, Rule};
+use levy_core::Rule;
 use wasm_bindgen::prelude::*;
 
-use stepper::{OnBeta, Stepper};
+use stepper::{Failure, OnBeta, Stepper};
 
 /// A reduction in progress.
 #[wasm_bindgen]
@@ -73,9 +73,9 @@ impl Session {
 
 /// The name of the rule fired last, as the page takes it, or why nothing
 /// could fire.
-fn rule_name(fired: Result<Option<Rule>, Halt>) -> Result<Option<String>, JsError> {
+fn rule_name(fired: Result<Option<Rule>, Failure>) -> Result<Option<String>, JsError> {
     match fired {
         Ok(rule) => Ok(rule.map(|rule| rule.name().to_owned())),
-        Err(halt) => Err(JsError::new(&halt.to_string())),
+        Err(failure) => Err(JsError::new(&failure.to_string())),
     }
 }

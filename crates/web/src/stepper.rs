@@ -2,6 +2,7 @@
 //! like at each point.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::sync::Arc;
 
 use levy_core::net::{Kind, Net, NodeId};
@@ -127,6 +128,35 @@ pub enum OnBeta {
     Stop,
 }
 
+/// Why the stepper cannot go on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The machine halted, as it does here only on a malformed net.
+    Machine(Halt),
+    /// Doing the interactions kept for going back again did not lead to the
+    /// step before.
+    Replay,
+}
+
+impl From<Halt> for Failure {
+    fn from(halt: Halt) -> Failure {
+        Failure::Machine(halt)
+    }
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Machine(halt) => halt.fmt(f),
+            Failure::Replay => {
+                f.write_str("cannot go back: replaying the history reached the wrong step")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
 struct Checkpoint {
     machine: Arc<Machine>,
     /// Interactions from the previous checkpoint to this one. Zero at the
@@ -178,7 +208,7 @@ pub struct Stepper {
     /// [`Machine::bytes`] counts them.
     snapshot_bytes: usize,
     /// A reduction or replay error. A successful undo or reset clears it.
-    failure: Option<Halt>,
+    failure: Option<Failure>,
 }
 
 /// The definitions every script starts with: those of the REPL's prelude,
@@ -236,7 +266,7 @@ impl Stepper {
     /// Fires the next interaction and collects the garbage it leaves.
     /// Returns its rule, or `None` if none fired: see
     /// [`advance`](Stepper::advance).
-    pub fn step(&mut self) -> Result<Option<Rule>, Halt> {
+    pub fn step(&mut self) -> Result<Option<Rule>, Failure> {
         self.advance(1, OnBeta::Continue)
     }
 
@@ -244,14 +274,14 @@ impl Stepper {
     /// among them if `on_beta` is [`OnBeta::Stop`], and collects the garbage
     /// they leave. Returns the rule fired last, or `None` if none fired: the
     /// net is in normal form, or its next interaction is out of reach. Once
-    /// the net is found malformed, says so again on every call until the
-    /// reduction goes back.
-    pub fn advance(&mut self, interactions: u64, on_beta: OnBeta) -> Result<Option<Rule>, Halt> {
-        if let Some(halt) = self.failure {
-            return Err(halt);
+    /// something has failed, here or in going back, returns that failure on
+    /// every call until going back succeeds or the reduction is reset.
+    pub fn advance(&mut self, interactions: u64, on_beta: OnBeta) -> Result<Option<Rule>, Failure> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
         }
         let before = self.steps();
-        let outcome = run(&mut self.current, interactions, on_beta);
+        let outcome = run(&mut self.current, interactions, on_beta).map_err(Failure::from);
         let fired = self.steps() - before;
         if fired > 0 {
             self.current.collect();
@@ -263,8 +293,8 @@ impl Stepper {
                 self.calls = 0;
             }
         }
-        if let Err(halt) = outcome {
-            self.failure = Some(halt);
+        if let Err(failure) = outcome {
+            self.failure = Some(failure);
         }
         outcome
     }
@@ -308,14 +338,14 @@ impl Stepper {
         if !self.can_go_back() {
             return false;
         }
-        if let Err(halt) = self.restore_previous() {
-            self.failure = Some(halt);
+        if let Err(failure) = self.restore_previous() {
+            self.failure = Some(failure);
             return false;
         }
         true
     }
 
-    fn restore_previous(&mut self) -> Result<(), Halt> {
+    fn restore_previous(&mut self) -> Result<(), Failure> {
         let newest = self.snapshots.len() - 1;
         // The state to replay from, and how many interactions lead from it
         // to the step before the current one. Every state kept after the
@@ -354,9 +384,7 @@ impl Stepper {
         // A replay that falls short fires nothing after it either, so a
         // history that does not add up shows here.
         if self.steps().checked_sub(1) != Some(machine.stats().interactions()) {
-            return Err(Halt::Malformed(
-                "replaying the history reached the wrong step",
-            ));
+            return Err(Failure::Replay);
         }
         self.snapshots.truncate(base + 1);
         for checkpoint in staged {
@@ -436,7 +464,7 @@ impl Stepper {
             }),
             normal: self.current.is_normal(),
             can_go_back: self.can_go_back(),
-            error: self.failure.map(|halt| halt.to_string()).or(error),
+            error: self.failure.map(|failure| failure.to_string()).or(error),
         }
     }
 }
@@ -624,7 +652,8 @@ mod tests {
             assert!(!stepper.back());
             let after = stepper.frame(ALL);
             let error = after.error.as_deref().unwrap();
-            assert!(error.contains("wrong step"), "{forgery}: {error}");
+            // It is the history that does not add up, not the net.
+            assert!(error.starts_with("cannot go back:"), "{forgery}: {error}");
             before.error.clone_from(&after.error);
             assert_eq!(after, before, "{forgery}");
             assert_eq!(stepper.snapshots.len(), 2);
@@ -883,18 +912,19 @@ mod tests {
         let mut stepper = Stepper::load(SCRIPT).unwrap();
         stepper.step().unwrap();
         let before = stepper.frame(ALL);
-        stepper.failure = Some(Halt::Malformed("a test"));
+        let malformed = Failure::Machine(Halt::Malformed("a test"));
+        stepper.failure = Some(malformed);
         let broken = Some("malformed net: a test".to_owned());
         assert_eq!(stepper.frame(ALL).error, broken);
         for _ in 0..2 {
-            assert_eq!(stepper.step(), Err(Halt::Malformed("a test")));
+            assert_eq!(stepper.step(), Err(malformed));
             assert_eq!(stepper.frame(ALL).error, broken);
         }
         assert!(stepper.back());
         assert_eq!(stepper.frame(ALL).error, None);
         assert!(stepper.step().unwrap().is_some());
         assert_eq!(stepper.frame(ALL), before);
-        stepper.failure = Some(Halt::Malformed("a test"));
+        stepper.failure = Some(malformed);
         stepper.reset();
         assert_eq!(stepper.frame(ALL).error, None);
     }
