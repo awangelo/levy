@@ -190,8 +190,8 @@ impl Checkpoint {
 /// deterministic, so it is enough to keep a state now and then, and how many
 /// interactions were fired since: an earlier state is the one kept before
 /// it with that many interactions done again. How many of them each call
-/// fired makes no difference (see `run`), nor does when garbage was
-/// collected between them (see [`levy_core::gc`]).
+/// fired makes no difference (see `fire_one_by_one`), nor does when garbage
+/// was collected between them (see [`levy_core::gc`]).
 pub struct Stepper {
     /// The machine before any step, for starting over.
     initial: Arc<Machine>,
@@ -281,7 +281,8 @@ impl Stepper {
             return Err(failure);
         }
         let before = self.steps();
-        let outcome = run(&mut self.current, interactions, on_beta).map_err(Failure::from);
+        let outcome =
+            fire_one_by_one(&mut self.current, interactions, on_beta).map_err(Failure::from);
         let fired = self.steps() - before;
         if fired > 0 {
             self.current.collect();
@@ -478,7 +479,11 @@ impl Stepper {
 /// interaction then depends on that interaction alone, not on how many were
 /// asked for at once, so going back can do them again in batches of any
 /// size.
-fn run(machine: &mut Machine, interactions: u64, on_beta: OnBeta) -> Result<Option<Rule>, Halt> {
+fn fire_one_by_one(
+    machine: &mut Machine,
+    interactions: u64,
+    on_beta: OnBeta,
+) -> Result<Option<Rule>, Halt> {
     let mut last = None;
     for _ in 0..interactions {
         // With no pair in front there is nothing to fire: the net is in
@@ -501,7 +506,7 @@ fn run(machine: &mut Machine, interactions: u64, on_beta: OnBeta) -> Result<Opti
 /// Does `interactions` interactions again, as [`Stepper::advance`] would, and
 /// collects the garbage they leave.
 fn replay(machine: &mut Machine, interactions: u64) -> Result<(), Halt> {
-    run(machine, interactions, OnBeta::Continue)?;
+    fire_one_by_one(machine, interactions, OnBeta::Continue)?;
     machine.collect();
     Ok(())
 }

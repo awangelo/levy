@@ -28,7 +28,7 @@ impl Session {
     }
 
     /// Fires one interaction. Returns the name of its rule, or nothing if
-    /// none fired: see [`run`](Session::run).
+    /// none fired: see [`advance`](Session::advance).
     pub fn step(&mut self) -> Result<Option<String>, JsError> {
         rule_name(self.stepper.step())
     }
@@ -36,7 +36,11 @@ impl Session {
     /// Fires up to `interactions` interactions in one go, stopping after the
     /// first beta among them if `until_beta`. Returns the name of the rule
     /// fired last, or nothing when [`Stepper::advance`] returns `None`.
-    pub fn run(&mut self, interactions: u32, until_beta: bool) -> Result<Option<String>, JsError> {
+    pub fn advance(
+        &mut self,
+        interactions: u32,
+        until_beta: bool,
+    ) -> Result<Option<String>, JsError> {
         let on_beta = if until_beta {
             OnBeta::Stop
         } else {

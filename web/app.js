@@ -609,7 +609,7 @@ function runFrom(button, untilBeta) {
   let interactions = 64; // per slice, adjusted to what the net allows
   const turn = () => {
     const began = performance.now();
-    const rule = attempt(() => session.run(interactions, untilBeta) ?? null);
+    const rule = attempt(() => session.advance(interactions, untilBeta) ?? null);
     if (rule === FAILED) return stop();
     if (rule === null || (untilBeta && rule === "beta")) {
       run.button.textContent = run.label;
