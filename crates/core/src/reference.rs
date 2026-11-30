@@ -69,7 +69,7 @@ pub fn normalize_unless(
     let mut reducer = Reducer {
         budget,
         interrupted,
-        until_poll: 0,
+        polls: 0,
         beta_steps: 0,
         degrees: HashSet::new(),
     };
@@ -228,7 +228,8 @@ enum Opened<N, R, L, A> {
 struct Reducer<'a> {
     budget: u64,
     interrupted: &'a dyn Fn() -> bool,
-    until_poll: u64,
+    /// How many times [`poll_interrupt`](Reducer::poll_interrupt) was called.
+    polls: u64,
     beta_steps: u64,
     degrees: HashSet<Label>,
 }
@@ -240,13 +241,10 @@ impl Reducer<'_> {
     }
 
     fn poll_interrupt(&mut self) -> Result<(), GaveUp> {
-        if self.until_poll == 0 {
-            if (self.interrupted)() {
-                return Err(GaveUp::Interrupted);
-            }
-            self.until_poll = crate::INTERRUPT_CHECK;
+        if self.polls.is_multiple_of(crate::INTERRUPT_CHECK) && (self.interrupted)() {
+            return Err(GaveUp::Interrupted);
         }
-        self.until_poll -= 1;
+        self.polls += 1;
         Ok(())
     }
 
