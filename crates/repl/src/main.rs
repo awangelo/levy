@@ -155,9 +155,9 @@ impl Runner {
         outcome
     }
 
-    fn load(&mut self, path: &str) -> Outcome {
+    fn load(&mut self, path: &str) {
         let outcome = self.session.load(path, &mut self.console);
-        self.note(outcome)
+        self.note(outcome);
     }
 
     fn feed(&mut self, input: &str) -> Outcome {
@@ -221,15 +221,14 @@ fn read_piped(runner: &mut Runner) -> io::Result<()> {
 fn run(options: &Options) -> ExitCode {
     let mode = Mode::of(options);
     let mut runner = Runner::new(&mode);
-    let asks = matches!(mode, Mode::Prompt);
     for file in &options.files {
-        if asks {
-            // Ctrl-C stops the file it is pressed during, as it stops a
-            // `:load` at the prompt, and the files after it still load.
-            runner.interrupt.store(false, Ordering::Relaxed);
-        }
-        let outcome = runner.load(file);
-        if runner.console.is_closed() || (!asks && runner.is_over(outcome)) {
+        // At the prompt, Ctrl-C stops the file it is pressed during, as it
+        // stops a `:load`, and the files after it still load. Elsewhere it
+        // ends the run, and nothing sets the flag.
+        runner.interrupt.store(false, Ordering::Relaxed);
+        runner.load(file);
+        // A file cannot ask to quit: commands are not allowed in one.
+        if runner.console.is_closed() {
             return runner.status(&mode);
         }
     }
