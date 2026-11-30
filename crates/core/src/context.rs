@@ -101,10 +101,6 @@ impl Stacks {
 }
 
 /// How to take back one change. Positions are indices into `Context::open`.
-///
-/// The trail holds one of these for nearly every node a walk passes, so they
-/// are kept to eight bytes. The rare changes that need more go on a stack of
-/// their own.
 #[derive(Clone, Copy, Debug)]
 enum Undo {
     /// This many implicit scopes were made explicit at the outer end.
@@ -121,12 +117,9 @@ enum Undo {
     /// A scope was opened right after this position: the one suspended last
     /// in the scope there if `true`, a fresh one if `false`.
     Enter(u32, bool),
-    /// Several scopes were closed or opened at once: the last of
-    /// `Context::stacked` says how.
-    Stacked,
+    /// Several scopes were closed or opened at once.
+    Stacked(Stacked),
 }
-
-const _: () = assert!(size_of::<Undo>() == 8);
 
 /// How to take back a change to several scopes in a row, as a stack of
 /// delimiters makes.
@@ -157,9 +150,6 @@ pub(crate) struct Context {
     stacks: Stacks,
     /// The changes that may still be taken back, oldest first.
     trail: Vec<Undo>,
-    /// The details of the changes on the trail that are
-    /// [`Undo::Stacked`], oldest first.
-    stacked: Vec<Stacked>,
     /// How many changes came before the first one on the trail.
     forgotten: usize,
 }
@@ -192,14 +182,12 @@ impl Context {
             + self.scopes.len() * size_of::<Scope>()
             + self.stacks.cells.len() * size_of::<Cell>()
             + self.trail.len() * size_of::<Undo>()
-            + self.stacked.len() * size_of::<Stacked>()
     }
 
     /// Gives up the means to restore any mark taken so far.
     pub(crate) fn forget(&mut self) {
         self.forgotten += self.trail.len();
         self.trail.clear();
-        self.stacked.clear();
     }
 
     fn undo(&mut self, undo: Undo) {
@@ -241,13 +229,7 @@ impl Context {
                     self.scopes.pop();
                 }
             }
-            Undo::Stacked => {
-                let stacked = self
-                    .stacked
-                    .pop()
-                    .expect("a stacked change has its details");
-                self.undo_stacked(stacked);
-            }
+            Undo::Stacked(stacked) => self.undo_stacked(stacked),
         }
     }
 
@@ -363,10 +345,10 @@ impl Context {
                     self.stacks.push(&mut self.scopes[around].suspended, scope);
                 }
                 self.open.drain(first..=at);
-                self.log_stacked(Stacked::Leave {
+                self.trail.push(Undo::Stacked(Stacked::Leave {
                     first: index(first),
                     height,
-                });
+                }));
             }
         }
     }
@@ -402,17 +384,11 @@ impl Context {
                 None => self.fresh(),
             };
         }
-        self.log_stacked(Stacked::Enter {
+        self.trail.push(Undo::Stacked(Stacked::Enter {
             at: index(at),
             height,
             resumed,
-        });
-    }
-
-    /// Logs a change to several scopes in a row.
-    fn log_stacked(&mut self, stacked: Stacked) {
-        self.stacked.push(stacked);
-        self.trail.push(Undo::Stacked);
+        }));
     }
 
     /// Makes a scope for a delimiter to open, and returns its index.
@@ -659,7 +635,6 @@ mod tests {
         for mut context in [context, single] {
             context.restore(0);
             assert!(context.open.is_empty() && context.scopes.is_empty());
-            assert!(context.stacked.is_empty());
             // Every cell is back on the free list.
             let mut free = 0;
             let mut cell = context.stacks.free;
