@@ -27,16 +27,17 @@ const SEARCH_FUEL: u64 = 1_000_000;
 /// for a term too large to build, and building it comes before any fuel is
 /// spent.
 const LARGEST_TERM: usize = 1_000_000;
-/// How many operations lie between two of the states kept for stepping back.
-const OPERATIONS_PER_SNAPSHOT: usize = 32;
+/// How many calls of [`Stepper::advance`] that fire something lie between
+/// two of the states kept for stepping back.
+const CALLS_PER_SNAPSHOT: usize = 32;
 /// How many bytes the kept states may take between them, as
 /// [`Machine::bytes`] counts them.
 const SNAPSHOT_BYTES: usize = 100 << 20;
-/// While the last state kept is more than twice this many interactions
-/// before the state gone back to, going back keeps another between the two,
-/// so that going further back stays cheap: halfway while that state fits in
-/// [`SNAPSHOT_BYTES`] beside those kept already, and otherwise this many
-/// interactions before the target.
+/// Going back replays the interactions from the last state kept to the step
+/// before. While they are more than twice this many, it keeps the state
+/// halfway, so that the next steps back have half as far to go. If that
+/// state would not fit in [`SNAPSHOT_BYTES`] beside the others, it keeps the
+/// one this many interactions before the target instead, and stops there.
 const NEARBY: u64 = 64;
 /// Identifiers of erasers start here, above the serial of any other node
 /// and still within what JavaScript counts exactly.
@@ -128,8 +129,9 @@ pub enum OnBeta {
 
 struct Checkpoint {
     machine: Arc<Machine>,
-    /// Operations from the previous checkpoint to this one. Empty at the oldest.
-    operations: Vec<u64>,
+    /// Interactions from the previous checkpoint to this one. Zero at the
+    /// oldest.
+    interactions: u64,
     /// A checkpoint kept halfway through replay is evicted first.
     halfway: bool,
 }
@@ -138,15 +140,15 @@ impl Checkpoint {
     fn initial(machine: &Arc<Machine>) -> Self {
         Self {
             machine: Arc::clone(machine),
-            operations: Vec::new(),
+            interactions: 0,
             halfway: false,
         }
     }
 
-    fn capture(machine: &Machine, operations: Vec<u64>, halfway: bool) -> Self {
+    fn capture(machine: &Machine, interactions: u64, halfway: bool) -> Self {
         Self {
             machine: Arc::new(machine.clone()),
-            operations,
+            interactions,
             halfway,
         }
     }
@@ -155,9 +157,11 @@ impl Checkpoint {
 /// A reduction with its past.
 ///
 /// Going back does not need a copy of the machine per step. Reduction is
-/// deterministic, so it is enough to keep a state now and then, and the
-/// sizes of the operations done since: an earlier state is the one kept
-/// before it with those operations done again.
+/// deterministic, so it is enough to keep a state now and then, and how many
+/// interactions were fired since: an earlier state is the one kept before
+/// it with that many interactions done again. How many of them each call
+/// fired makes no difference (see `run`), nor does when garbage was
+/// collected between them (see [`levy_core::gc`]).
 pub struct Stepper {
     /// The machine before any step, for starting over.
     initial: Arc<Machine>,
@@ -165,9 +169,11 @@ pub struct Stepper {
     /// States the reduction went through, oldest first. Stepping back ends
     /// at the first.
     snapshots: VecDeque<Checkpoint>,
-    /// The operations that lead from the last snapshot to the current state,
-    /// each as the number of interactions it fired.
-    since: Vec<u64>,
+    /// Interactions from the last snapshot to the current state.
+    since: u64,
+    /// Calls of [`advance`](Stepper::advance) that fired something since a
+    /// snapshot was last kept or the reduction last went back.
+    calls: usize,
     /// How many bytes the snapshots may take between them, as
     /// [`Machine::bytes`] counts them.
     snapshot_bytes: usize,
@@ -215,7 +221,8 @@ impl Stepper {
             snapshots: VecDeque::from([Checkpoint::initial(&initial)]),
             initial,
             current: machine,
-            since: Vec::new(),
+            since: 0,
+            calls: 0,
             snapshot_bytes: SNAPSHOT_BYTES,
             failure: None,
         })
@@ -233,12 +240,12 @@ impl Stepper {
         self.advance(1, OnBeta::Continue)
     }
 
-    /// Fires up to `interactions` interactions as one operation, none after
-    /// the first beta among them if `on_beta` is [`OnBeta::Stop`], and
-    /// collects the garbage they leave. Returns the rule fired last, or
-    /// `None` if none fired: the net is in normal form, or its next
-    /// interaction is out of reach. Once the net is found malformed, says so
-    /// again on every call until the reduction goes back.
+    /// Fires up to `interactions` interactions, none after the first beta
+    /// among them if `on_beta` is [`OnBeta::Stop`], and collects the garbage
+    /// they leave. Returns the rule fired last, or `None` if none fired: the
+    /// net is in normal form, or its next interaction is out of reach. Once
+    /// the net is found malformed, says so again on every call until the
+    /// reduction goes back.
     pub fn advance(&mut self, interactions: u64, on_beta: OnBeta) -> Result<Option<Rule>, Halt> {
         if let Some(halt) = self.failure {
             return Err(halt);
@@ -248,10 +255,12 @@ impl Stepper {
         let fired = self.steps() - before;
         if fired > 0 {
             self.current.collect();
-            self.since.push(fired);
-            if self.since.len() >= OPERATIONS_PER_SNAPSHOT {
-                let operations = std::mem::take(&mut self.since);
-                self.keep(Checkpoint::capture(&self.current, operations, false));
+            self.since += fired;
+            self.calls += 1;
+            if self.calls >= CALLS_PER_SNAPSHOT {
+                self.keep(Checkpoint::capture(&self.current, self.since, false));
+                self.since = 0;
+                self.calls = 0;
             }
         }
         if let Err(halt) = outcome {
@@ -277,18 +286,20 @@ impl Stepper {
                 .unwrap_or(0);
             let forgotten = self.snapshots.remove(index).expect("the checkpoint exists");
             bytes -= forgotten.machine.bytes();
-            let onward = &mut self.snapshots[index].operations;
-            if index == 0 {
-                onward.clear();
+            // The state after the forgotten one now counts from the one
+            // before it, unless it is the oldest now.
+            let onward = &mut self.snapshots[index].interactions;
+            *onward = if index == 0 {
+                0
             } else {
-                *onward = joined(forgotten.operations, std::mem::take(onward));
-            }
+                *onward + forgotten.interactions
+            };
         }
     }
 
     /// Whether there is an interaction to undo.
     pub fn can_go_back(&self) -> bool {
-        !self.since.is_empty() || self.snapshots.len() > 1
+        self.since > 0 || self.snapshots.len() > 1
     }
 
     /// Undoes the last interaction. Returns whether the previous step was
@@ -306,24 +317,22 @@ impl Stepper {
 
     fn restore_previous(&mut self) -> Result<(), Halt> {
         let newest = self.snapshots.len() - 1;
-        let (base, mut remaining) = if self.since.is_empty() {
-            (newest - 1, self.snapshots[newest].operations.clone())
+        // The state to replay from, and how many interactions lead from it
+        // to the step before the current one. Every state kept after the
+        // first is at least one interaction after the one before it.
+        let (base, mut remaining) = if self.since > 0 {
+            (newest, self.since - 1)
         } else {
-            (newest, self.since.clone())
+            (newest - 1, self.snapshots[newest].interactions - 1)
         };
-        let last = remaining.pop().expect("there is an interaction to undo");
-        if last > 1 {
-            remaining.push(last - 1);
-        }
         let mut machine = self.snapshots[base].machine.as_ref().clone();
         // Keep halfway checkpoints to shorten repeated steps back. When one
         // would displace older history, keep a checkpoint near the target.
         // Stage them until the whole replay has reached the requested step.
         let mut staged: Vec<Checkpoint> = Vec::new();
-        let mut total: u64 = remaining.iter().sum();
-        while total > 2 * NEARBY {
-            let (far, near) = split(&remaining, total / 2);
-            replay(&mut machine, &far)?;
+        while remaining > 2 * NEARBY {
+            let half = remaining / 2;
+            replay(&mut machine, half)?;
             let kept: usize = self
                 .snapshots
                 .range(..=base)
@@ -331,18 +340,19 @@ impl Stepper {
                 .map(|checkpoint| checkpoint.machine.bytes())
                 .sum();
             if machine.bytes() <= self.snapshot_bytes.saturating_sub(kept) {
-                staged.push(Checkpoint::capture(&machine, far, true));
-                remaining = near;
-                total -= total / 2;
+                staged.push(Checkpoint::capture(&machine, half, true));
+                remaining -= half;
             } else {
-                let (on, rest) = split(&near, total - total / 2 - NEARBY);
-                replay(&mut machine, &on)?;
-                staged.push(Checkpoint::capture(&machine, joined(far, on), false));
-                remaining = rest;
+                let on = remaining - half - NEARBY;
+                replay(&mut machine, on)?;
+                staged.push(Checkpoint::capture(&machine, half + on, false));
+                remaining = NEARBY;
                 break;
             }
         }
-        replay(&mut machine, &remaining)?;
+        replay(&mut machine, remaining)?;
+        // A replay that falls short fires nothing after it either, so a
+        // history that does not add up shows here.
         if self.steps().checked_sub(1) != Some(machine.stats().interactions()) {
             return Err(Halt::Malformed(
                 "replaying the history reached the wrong step",
@@ -353,6 +363,7 @@ impl Stepper {
             self.keep(checkpoint);
         }
         self.since = remaining;
+        self.calls = 0;
         self.current = machine;
         self.failure = None;
         Ok(())
@@ -362,7 +373,8 @@ impl Stepper {
     pub fn reset(&mut self) {
         self.current = self.initial.as_ref().clone();
         self.snapshots = VecDeque::from([Checkpoint::initial(&self.initial)]);
-        self.since.clear();
+        self.since = 0;
+        self.calls = 0;
         self.failure = None;
     }
 
@@ -458,52 +470,12 @@ fn run(machine: &mut Machine, interactions: u64, on_beta: OnBeta) -> Result<Opti
     Ok(last)
 }
 
-/// Replays the operations of `stretch`, each followed by its collection.
-fn replay(machine: &mut Machine, stretch: &[u64]) -> Result<(), Halt> {
-    for &interactions in stretch {
-        let before = machine.stats().interactions();
-        run(machine, interactions, OnBeta::Continue)?;
-        if machine.stats().interactions() - before != interactions {
-            return Err(Halt::Malformed(
-                "the history contains an interaction that cannot be replayed",
-            ));
-        }
-        machine.collect();
-    }
+/// Does `interactions` interactions again, as [`Stepper::advance`] would, and
+/// collects the garbage they leave.
+fn replay(machine: &mut Machine, interactions: u64) -> Result<(), Halt> {
+    run(machine, interactions, OnBeta::Continue)?;
+    machine.collect();
     Ok(())
-}
-
-/// Joins two stretches that a cut made of one, joining the operation the cut
-/// fell in, so that a cut where no state is kept costs nothing when the
-/// stretch is done again. The operations come out larger, which `run` lets
-/// them be.
-fn joined(mut first: Vec<u64>, second: Vec<u64>) -> Vec<u64> {
-    let mut second = second.into_iter();
-    match (first.last_mut(), second.next()) {
-        (Some(last), Some(next)) => *last += next,
-        (None, Some(next)) => first.push(next),
-        (_, None) => {}
-    }
-    first.extend(second);
-    first
-}
-
-/// Cuts a stretch in two after `interactions` interactions, splitting the
-/// operation the cut falls in.
-fn split(stretch: &[u64], interactions: u64) -> (Vec<u64>, Vec<u64>) {
-    let (mut before, mut after) = (Vec::new(), Vec::new());
-    let mut left = interactions;
-    for &fired in stretch {
-        let taken = fired.min(left);
-        left -= taken;
-        if taken > 0 {
-            before.push(taken);
-        }
-        if fired > taken {
-            after.push(fired - taken);
-        }
-    }
-    (before, after)
 }
 
 /// The identifier of a node in the picture, the same in every frame the
@@ -631,31 +603,34 @@ mod tests {
 
     #[test]
     fn a_failed_replay_preserves_the_current_step_and_history() {
-        let mut stepper = Stepper::load("fact 2").unwrap();
-        for _ in 1..OPERATIONS_PER_SNAPSHOT {
-            stepper.step().unwrap().unwrap();
+        // The state kept last claims two interactions more, or two fewer,
+        // than were fired. Either way the replay does not end at the step
+        // before, after staging several halfway checkpoints.
+        for forgery in [2, -2] {
+            let mut stepper = Stepper::load("fact 2").unwrap();
+            for _ in 1..CALLS_PER_SNAPSHOT {
+                stepper.step().unwrap().unwrap();
+            }
+            stepper
+                .advance(u64::MAX, OnBeta::Continue)
+                .unwrap()
+                .unwrap();
+            assert_eq!(stepper.snapshots.len(), 2);
+            assert_eq!(stepper.since, 0);
+            let mut before = stepper.frame(ALL);
+            let kept = &mut stepper.snapshots[1].interactions;
+            *kept = kept.checked_add_signed(forgery).unwrap();
+            let recorded = *kept;
+            assert!(!stepper.back());
+            let after = stepper.frame(ALL);
+            let error = after.error.as_deref().unwrap();
+            assert!(error.contains("wrong step"), "{forgery}: {error}");
+            before.error.clone_from(&after.error);
+            assert_eq!(after, before, "{forgery}");
+            assert_eq!(stepper.snapshots.len(), 2);
+            assert_eq!(stepper.snapshots[1].interactions, recorded);
+            assert_eq!(stepper.since, 0);
         }
-        stepper
-            .advance(u64::MAX, OnBeta::Continue)
-            .unwrap()
-            .unwrap();
-        assert_eq!(stepper.snapshots.len(), 2);
-        assert!(stepper.since.is_empty());
-        let mut before = stepper.frame(ALL);
-        // The final operation claims two extra interactions. Replay will
-        // reach normal form after staging several halfway checkpoints.
-        let operations = &mut stepper.snapshots[1].operations;
-        *operations.last_mut().unwrap() += 2;
-        let recorded = operations.clone();
-        assert!(!stepper.back());
-        let after = stepper.frame(ALL);
-        let error = after.error.as_deref().unwrap();
-        assert!(error.contains("cannot be replayed"));
-        before.error.clone_from(&after.error);
-        assert_eq!(after, before);
-        assert_eq!(stepper.snapshots.len(), 2);
-        assert_eq!(stepper.snapshots[1].operations, recorded);
-        assert!(stepper.since.is_empty());
     }
 
     #[test]
@@ -764,8 +739,8 @@ mod tests {
 
     #[test]
     fn going_back_with_little_room_still_reaches_the_start() {
-        // Operations that grow, as Finish makes them, so that the only state
-        // kept on the way is the first one.
+        // Calls that fire more and more, as Finish makes them, so that the
+        // only state kept on the way is the first one.
         let run = || {
             let mut stepper = Stepper::load("fact 3").unwrap();
             let mut largest = stepper.current.bytes();
@@ -788,37 +763,6 @@ mod tests {
             }
             assert_eq!(undone, total, "room for {room} states");
             assert_eq!(stepper.steps(), 0);
-        }
-    }
-
-    #[test]
-    fn stepping_back_with_little_room_does_not_pile_up_operations() {
-        // Room for the first state and one more: every stretch going back
-        // goes into keeps a state halfway, finds no room for the next, and
-        // keeps one near the target instead, which pushes the halfway one
-        // out. The cuts left behind must not each become an operation that
-        // every later step back replays, with a collection of its own.
-        let mut stepper = Stepper::load("fact 3").unwrap();
-        let mut largest = stepper.current.bytes();
-        let mut batch = 3;
-        while stepper.advance(batch, OnBeta::Continue).unwrap().is_some() {
-            largest = largest.max(stepper.current.bytes());
-            batch = 2 * batch + 1;
-        }
-        stepper.snapshot_bytes = 2 * largest;
-        let operations = |stepper: &Stepper| {
-            stepper
-                .snapshots
-                .iter()
-                .map(|checkpoint| checkpoint.operations.len())
-                .sum::<usize>()
-                + stepper.since.len()
-        };
-        let before = operations(&stepper);
-        while stepper.back() {
-            // One cut for each state kept, at most.
-            let bound = before + stepper.snapshots.len();
-            assert!(operations(&stepper) <= bound, "{}", stepper.steps());
         }
     }
 
