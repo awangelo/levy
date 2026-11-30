@@ -8,7 +8,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use levy_core::gc;
 use levy_core::net::{Kind, Net, NodeId, Port, slot};
 
 /// Where a node goes.
@@ -45,7 +44,7 @@ pub struct Diagram {
 pub fn layout(net: &Net) -> Diagram {
     let mut planner = Planner {
         net,
-        entered: gc::entries(net),
+        entered: net.entries(),
         placed: vec![None; net.places()],
         tree: HashSet::new(),
         next_column: 0.0,

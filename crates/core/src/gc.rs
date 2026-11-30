@@ -5,9 +5,9 @@
 //! walk from the root can no longer reach. Ports left open by the removal
 //! are plugged with erasers.
 //!
-//! Reachability ignores contexts and follows both branches of a fan entered
-//! from its shared side, so it may keep a node that no walk will visit, but
-//! it never drops one that some walk needs.
+//! Reachability ([`Net::entries`]) ignores contexts and follows both branches
+//! of a fan entered from its shared side, so it may keep a node that no walk
+//! will visit, but it never drops one that some walk needs.
 //!
 //! A collection can run between any two interactions: when the net has
 //! grown enough, or whenever it is asked for. What a reduction reports must
@@ -17,31 +17,12 @@
 //! depend on when collections ran, so an eraser is best identified by the
 //! port it plugs.
 
-use crate::net::{Kind, Net, NodeId, Port};
-
-/// For each node index and each port of the node, whether a walk from the
-/// root can enter the node through that port.
-pub fn entries(net: &Net) -> Vec<[bool; 3]> {
-    let mut entered = vec![[false; 3]; net.places()];
-    let mut pending: Vec<Port> = vec![net.root().principal()];
-    while let Some(exit) = pending.pop() {
-        // A port without a wire, as in a net still being built, leads nowhere.
-        let Some(entry) = net.try_peer(exit) else {
-            continue;
-        };
-        let node = entry.node;
-        let seen = &mut entered[node.index()][usize::from(entry.slot)];
-        if !std::mem::replace(seen, true) {
-            let exits = net.kind(node).exits(entry.slot);
-            pending.extend(exits.iter().map(|&slot| node.port(slot)));
-        }
-    }
-    entered
-}
+use crate::net::{Kind, Net, NodeId};
 
 /// For each node index, whether the node is reachable from the root.
 pub(crate) fn reachable(net: &Net) -> Vec<bool> {
-    let mut reached: Vec<bool> = entries(net)
+    let mut reached: Vec<bool> = net
+        .entries()
         .iter()
         .map(|ports| ports.contains(&true))
         .collect();

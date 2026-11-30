@@ -323,6 +323,9 @@ impl<'a, P: Policy> Walker<'a, P> {
             let node = entry.node;
             let mark = state.context.mark();
             let context = &mut state.context;
+            // The moves `Kind::exits` lists, made with the context, which
+            // picks the branch of a fan and keeps track of scopes. The two
+            // must agree.
             let next = match (self.policy.net().kind(node), entry.slot) {
                 (Kind::Lam { name }, slot::PRINCIPAL) => break Head::Lam(node, name),
                 (Kind::Lam { .. }, slot::VAR) => break Head::Bound(node),

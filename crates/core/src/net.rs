@@ -123,7 +123,9 @@ impl Kind {
     /// application to its function and argument, and through fans and
     /// delimiters to whatever lies on their other side. It stops at
     /// variables. Without a context it cannot tell which branch of a fan to
-    /// take from the shared side, so both are listed.
+    /// take from the shared side, so both are listed. The walk that reads a
+    /// net back, in `walk.rs`, moves the same way with a context to pick the
+    /// branch, and the two must agree.
     pub fn exits(self, entered: u8) -> &'static [u8] {
         match (self, entered) {
             (Kind::Root, _) => &[slot::PRINCIPAL],
@@ -393,6 +395,28 @@ impl Net {
                 let peer = self.try_peer(port)?;
                 (port <= peer).then_some([port, peer])
             })
+    }
+
+    /// For each node index and each port of the node, whether a walk from
+    /// the root can enter the node through that port, leaving every node it
+    /// enters by the ports [`Kind::exits`] lists.
+    pub fn entries(&self) -> Vec<[bool; 3]> {
+        let mut entered = vec![[false; 3]; self.places()];
+        let mut pending: Vec<Port> = vec![self.root.principal()];
+        while let Some(exit) = pending.pop() {
+            // A port without a wire, as in a net still being built, leads
+            // nowhere.
+            let Some(entry) = self.try_peer(exit) else {
+                continue;
+            };
+            let node = entry.node;
+            let seen = &mut entered[node.index()][usize::from(entry.slot)];
+            if !std::mem::replace(seen, true) {
+                let exits = self.kind(node).exits(entry.slot);
+                pending.extend(exits.iter().map(|&slot| node.port(slot)));
+            }
+        }
+        entered
     }
 
     /// Verifies that every port is linked to a port that links back.
